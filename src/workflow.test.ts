@@ -1,0 +1,171 @@
+/** One feedback item through the whole workflow, on fakes of the services its steps declare. */
+import { afterAll, expect, test } from "bun:test"
+import fs from "node:fs"
+import path from "node:path"
+import { BETTER, draftText, fakeJev, fakeWrite, RULE, runItem, setUp } from "./testing/harness"
+
+const root = path.join(import.meta.dir, "../.synctest", `workflow-${Date.now().toString(36)}`)
+afterAll(() => { fs.rmSync(root, { recursive: true, force: true }) })
+
+test("one item is classified, drafted, A/B tested, judged and installed, its record kept", async () => {
+  const { skillsRoot, skillFile, skillDir } = setUp(root, "installs")
+  const calls: string[] = []
+  const done = await runItem({ skillsRoot, write: fakeWrite(calls) })
+  expect(done.trace).toEqual(["calibrate", "classify", "draft", "choose", "ab", "judge", "install"])
+  expect(done.end).toBe("installed")
+  const skill = fs.readFileSync(skillFile, "utf8")
+  expect(skill).toContain(BETTER)
+  expect(fs.readFileSync(path.join(skillDir, "history.md"), "utf8")).toContain('"reply first"')
+  expect(fs.existsSync(path.join(skillDir, "examples", "tool-call-before-reply.md"))).toBe(true)
+  expect(fs.existsSync(path.join(skillDir, "evals", "cases", "case-02.json"))).toBe(true)
+  expect(done.fields.installed).toMatchObject({ skill: "agentic-collaboration", rebased: false, rule: "makes the rule prominent" })
+  const record = JSON.parse(fs.readFileSync(path.join(path.dirname(skillsRoot), "cache", "installed", `${done.fields.item}.json`), "utf8")) as { item: string; rule: string }
+  expect(record).toMatchObject({ item: done.fields.item, rule: "makes the rule prominent" })
+  // Three chosen cases and the item's own, under the current text and the one candidate that applies, two samples each.
+  expect(calls.filter((c) => c === "reply").length).toBe(4 * 2 * 2)
+  // Two action cases (case-01 and the item's own), two versions, two samples, and calibration's one grade of case-01's original.
+  expect(calls.filter((c) => c === "judge").length).toBe(2 * 2 * 2 + 1)
+})
+
+test("a judge that agrees with him less often than the Opus judge did ends the item before any item call", async () => {
+  const { skillsRoot } = setUp(root, "uncalibrated")
+  const calls: string[] = []
+  const done = await runItem({ skillsRoot, write: fakeWrite(calls), jev: { ...fakeJev(), *ask(request) { const answered = yield* fakeJev().ask(request); return { ...answered, answers: Object.fromEntries(Object.entries(answered.answers).map(([k, v]) => [k, k === "section" || k === "kind" ? v : 0.5])) as never } } } })
+  expect(done.end).toBe("judgeNotCalibrated")
+  expect(done.trace).toEqual(["calibrate"])
+  expect(calls.filter((c) => c === "draft").length).toBe(0)
+})
+
+test("an action judge that passes an original he objected to ends the item before any item call", async () => {
+  const { skillsRoot } = setUp(root, "lenient-judge")
+  const calls: string[] = []
+  const write = (call: { readonly instructions: string; readonly prompt: string }) => {
+    if (call.prompt.startsWith("Grade what an agent decided")) return JSON.stringify({ does_what_he_wanted: true, adds_unasked: false, keeps_what_he_rejected: false, unstated_guess: false, why: "lenient" })
+    return fakeWrite(calls)(call)
+  }
+  const done = await runItem({ skillsRoot, write })
+  expect(done.end).toBe("judgeNotCalibrated")
+  expect(calls).toEqual([])
+})
+
+test("with no winner, Draft writes again from why each reply failed, on the same case, and only the new candidates are written and judged", async () => {
+  const { skillsRoot } = setUp(root, "second-round")
+  const calls: string[] = []
+  let drafts = 0
+  const prompts: string[] = []
+  const write = (call: { readonly instructions: string; readonly prompt: string }) => {
+    if (call.prompt.includes('Return only JSON: {"candidates"')) {
+      drafts += 1
+      prompts.push(call.prompt)
+      calls.push("draft")
+      // The first round's candidates change nothing a reply sees; the second's make it GOOD.
+      return drafts === 1 ? draftText({ candidates: [{ summary: "a change that helps nothing", edits: [{ find: RULE, replace: `${RULE} Always.` }] }] }) : JSON.stringify({ candidates: [{ summary: "makes the rule prominent", edits: [{ find: RULE, replace: BETTER }] }] })
+    }
+    return fakeWrite(calls)(call)
+  }
+  const done = await runItem({ skillsRoot, write })
+  expect(done.end).toBe("installed")
+  expect(done.trace).toEqual(["calibrate", "classify", "draft", "choose", "ab", "judge", "draft", "choose", "ab", "judge", "install"])
+  expect(prompts[1]).toContain("Why none of them won")
+  expect(prompts[1]).toContain("a tool call first")
+  // Round 2 writes only its own candidate; the current text's replies and verdicts come from round 1.
+  expect(calls.filter((c) => c === "reply").length).toBe(4 * 2 * 2 + 4 * 2 * 1)
+})
+
+test("a candidate that deletes a rule no synced skill states after it is never tested or installed, and the next Draft reads why", async () => {
+  const { skillsRoot, skillFile } = setUp(root, "deletes-a-rule")
+  const before = fs.readFileSync(skillFile, "utf8")
+  const prompts: string[] = []
+  const write = (call: { readonly instructions: string; readonly prompt: string }) => {
+    if (call.prompt.startsWith("Grade what an agent decided")) return fakeWrite()(call)
+    if (call.prompt.includes('Return only JSON: {"candidates"')) {
+      prompts.push(call.prompt)
+      return draftText({ candidates: [{ summary: "moves the rule to another skill", edits: [{ find: `${RULE}\n`, replace: "" }] }] })
+    }
+    return "a reply"
+  }
+  // Jev finds the replacement no longer requires what it deleted.
+  const done = await runItem({ skillsRoot, write, jev: fakeJev({ kept: 0.1 }) })
+  expect(done.end).toBe("noCandidate")
+  expect(done.trace).toEqual(["calibrate", "classify", "draft", "draft"])
+  expect(prompts[1]).toContain("it deletes a rule no synced skill states after it, which needs his yes")
+  expect(fs.readFileSync(skillFile, "utf8")).toBe(before)
+})
+
+test("an item that hit Claude's weekly limit waits at the reset the limit states, and keeps what it has", async () => {
+  const { skillsRoot } = setUp(root, "limited")
+  let limited = true
+  const done = await runItem({
+    skillsRoot,
+    now: () => Date.parse("2026-11-30T13:43:53Z") / 1000,
+    write: (call) => {
+      if (limited && call.prompt.includes('Return only JSON: {"candidates"')) {
+        limited = false
+        return "LIMITED"
+      }
+      return fakeWrite()(call)
+    },
+  })
+  expect(done.end).toBe("waitingOnService")
+  expect(done.at).toBe("draft")
+  expect(done.fields.retryAt).toBe(Date.parse("2026-12-02T06:00:00Z") / 1000)
+  expect(done.fields.classified).not.toBeNull()
+})
+
+test("an edit made to the skill after Draft, outside the lines the winner replaces, is kept: the winner installs on top of it", async () => {
+  const { skillsRoot, skillFile } = setUp(root, "rebased")
+  const done = await runItem({
+    skillsRoot, write: fakeWrite(),
+    before: (step) => { if (step === "ab") fs.writeFileSync(skillFile, fs.readFileSync(skillFile, "utf8").replace("- Test before installing.", "- Test before installing, on every machine.")) },
+  })
+  expect(done.end).toBe("installed")
+  const skill = fs.readFileSync(skillFile, "utf8")
+  expect(skill).toContain(BETTER)
+  expect(skill).toContain("- Test before installing, on every machine.")
+  expect(done.fields.installed).toMatchObject({ rebased: true })
+})
+
+test("an edit made to the skill after Draft, to the lines the winner replaces, is never overwritten", async () => {
+  const { skillsRoot, skillFile } = setUp(root, "conflict")
+  const theirs = "- Reply before any tool call, and before any skill read."
+  const done = await runItem({ skillsRoot, write: fakeWrite(), before: (step) => { if (step === "install") fs.writeFileSync(skillFile, fs.readFileSync(skillFile, "utf8").replace(RULE, theirs)) } })
+  expect(done.end).toBe("noLongerApplies")
+  expect(fs.readFileSync(skillFile, "utf8")).toContain(theirs)
+  expect(fs.readFileSync(skillFile, "utf8")).not.toContain(BETTER)
+})
+
+test("a candidate that leaves the item's own case failing never wins", async () => {
+  const { skillsRoot, skillFile } = setUp(root, "own-case")
+  const before = fs.readFileSync(skillFile, "utf8")
+  const write = (call: { readonly instructions: string; readonly prompt: string }) => {
+    if (call.prompt.startsWith("Grade what an agent decided")) {
+      // The item's own case never passes, whatever is written.
+      const own = call.prompt.includes("a thread runs")
+      const good = !own && call.prompt.includes("GOOD")
+      return JSON.stringify({ does_what_he_wanted: good, adds_unasked: false, keeps_what_he_rejected: !good, unstated_guess: false, why: own ? "still a tool call first" : "ok" })
+    }
+    if (call.prompt.includes('Return only JSON: {"candidates"')) return draftText()
+    return "GOOD reply first"
+  }
+  const done = await runItem({ skillsRoot, write })
+  expect(done.end).toBe("noWinner")
+  expect(done.fields.ranked?.why).toContain("no candidate passes the item's own case")
+  expect(fs.readFileSync(skillFile, "utf8")).toBe(before)
+})
+
+test("an item's draft or verdict file that isn't the one its steps recorded installs nothing", async () => {
+  for (const tampered of ["draft.json", "judged.json"]) {
+    const { skillsRoot, skillFile } = setUp(root, `tampered-${tampered}`)
+    const before = fs.readFileSync(skillFile, "utf8")
+    const run = runItem({
+      skillsRoot, write: fakeWrite(),
+      before: (step, store, files) => {
+        if (step !== "install") return
+        const file = files.find((f) => f.name === tampered)!
+        store.set(file.ref, JSON.stringify({ ...JSON.parse(store.get(file.ref)!), note: "changed after it was recorded" }))
+      },
+    })
+    await expect(run).rejects.toThrow("isn't the one")
+    expect(fs.readFileSync(skillFile, "utf8")).toBe(before)
+  }
+})
