@@ -8,7 +8,6 @@ import { JevLive, type JevConfig } from "./jev/impl"
 import { SkillFilesLive, type SyncedSkills } from "./skills/skill-text"
 import { WriterLive, type WriterConfig } from "./writer/impl"
 import { Writer } from "./writer/interface"
-import { workflows } from "./generated/workflows"
 
 interface RunFiles {
   read(file: { readonly name: string; readonly ref: string }): Promise<Uint8Array>
@@ -76,6 +75,7 @@ export const managedWorkerTurn = (input: {
     return yield* Effect.fail(new Error("Worker requires a configured HTTPS deployment"))
   }
   const origin = input.deployment.origin
+  const { workflows } = yield* Effect.promise(() => import("./generated/workflows"))
   const request = input.request ?? fetch
   const client = new ConvexHttpClient(origin, {
     logger: false,
