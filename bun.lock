@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "jive-agentic-skill-refinement",
+      "name": "jive-agentic-workflow-skill-refinement",
       "devDependencies": {
         "@jive-sh/workflow-platform": "1.4.9",
         "@types/bun": "^1.4.5",

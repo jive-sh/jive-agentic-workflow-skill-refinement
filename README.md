@@ -1,11 +1,11 @@
-# jive-agentic-skill-refinement
+# jive-agentic-workflow-skill-refinement
 
 The BPMN port of skill-sync's skill refinement workflow. A feedback item passes through Calibrate, Classify,
 Draft, Choose, A/B, Judge and Install. The retry workflow revisits parked items every five minutes when their inputs
 change or an outside service can be retried. The diagrams in `workflows/` bind to the step exports in `src/index.ts`.
 
 `bun run compile` checks the diagrams against the code and writes `src/generated/`. A workforce imports
-`jive-agentic-skill-refinement/workflows` and installs a workflow-platform component per workflow. This package's
+`jive-agentic-workflow-skill-refinement/workflows` and installs a workflow-platform component per workflow. This package's
 pipeline publishes a library; the organization's pipeline deploys the workforce into its existing Convex deployment.
 
 Steps execute on the worker's machine. `RefinementMachine`, `FileStore`, Jev and the writer services supply that
