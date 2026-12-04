@@ -9,8 +9,31 @@ change or an outside service can be retried. The diagrams in `workflows/` bind t
 pipeline publishes a library; the organization's pipeline deploys its workflows into its existing Convex deployment.
 
 Steps execute on the worker's machine. `RefinementMachine`, `FileStore`, Jev and the writer services supply that
-machine's skills, configuration and model calls. The organization stores task state and file references; model
-credentials stay on the machine. The agent budget starts at zero during migration.
+machine's configuration and model calls. The organization stores task state and file references; model credentials
+stay on the machine. The agent budget starts at zero during migration.
+
+`SkillFiles` reads the synced skills from skill-sync's service and installs through it (`SkillSyncServiceFilesLive`,
+0.2.0), signed in as the machine the worker runs on. Each file Install writes lands only on the version it was built on
+(the service's `ifHash`), so an edit landing between Install's read and its write is never overwritten, and Install
+writes no local folder: its record is the task's `installed` field and `installed.json`. Calibrate, Choose and A/B still
+read the A/B cases from the machine's synced skills folder (`RefinementMachine.skillsRoot`), and Choose and Calibrate
+keep their caches in `cacheRoot`.
+
+`runManagedTurn` is the turn skill-sync's daemon runs. It takes every step but those on a compute resource
+(`longLivedSteps`), which the organization's launcher runs on machines of its own.
+
+No step declares a compute resource yet, because a launcher machine runs the platform's compute worker, which gives a step
+only `FileStore` and `Tasks`:
+
+| Step | Kind | Needs beyond `FileStore` and `Tasks` |
+| --- | --- | --- |
+| Calibrate, Draft, A/B, Judge | agent | `AgentRunner` (the machine's Claude sign-in), Jev, the skills folder |
+| Classify | code | Jev (a TypeSafe API key), `SkillFiles`, `RefinementMachine` |
+| Choose | code | Jev, `SkillFiles`, `RefinementMachine` and its cache, the A/B cases folder |
+| Install | code | `SkillFiles` (a sign-in to skill-sync's service), `RefinementMachine`, and Jev when it rebases |
+| Requeue due (retries) | code | `SkillFiles`, `RefinementMachine` and the skills folder, for the inputs it compares |
+
+A code step moves to the launcher once its services have an implementation a launcher machine can have.
 
 Install checks the skill and destination paths, edit size, rule deletion authorization, draft and judgment hashes,
 and the winner recomputed from verdicts. Hashes catch accidental changes and mixed runs; they do not prove a worker

@@ -1,8 +1,5 @@
 import { FileStore } from "./platform"
 import { Effect, Result } from "effect"
-import fs from "node:fs"
-import path from "node:path"
-import { evalCasesFolder } from "./calibrate"
 import { checkCandidate } from "./check-candidate"
 import { type DraftFile, itemCase } from "./draft-prompts"
 import { fileNamed, jsonFile, RefinementMachine } from "./env"
@@ -40,9 +37,8 @@ export const winnerOf = (input: {
   return candidate === undefined ? Result.fail(`Draft wrote no candidate ${recomputed.winner}`) : Result.succeed({ candidate, number: recomputed.winner })
 }
 
-/** What an install may write, checked in code: the skill is synced, the sizes are bounded and the names stay in their folders. Pure. */
+/** What an install may write, checked in code: the sizes are bounded and the names stay in their folders. That the skill is synced, `SkillFiles` checks as it reads it. Pure. */
 export const refusalOf = (input: {
-  readonly skillsRoot: string
   readonly skill: string
   readonly beforeBytes: number
   readonly newText: string
@@ -51,8 +47,6 @@ export const refusalOf = (input: {
   readonly caseFile: string
 }): string | undefined => {
   if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(input.skill)) return `${input.skill} is no skill name`
-  if (path.dirname(path.join(input.skillsRoot, input.skill)) !== path.resolve(input.skillsRoot)) return `${input.skill} isn't a folder of the skills folder`
-  if (!fs.existsSync(path.join(input.skillsRoot, input.skill, "SKILL.md"))) return `there is no synced skill ${input.skill}`
   const bytes = Buffer.byteLength(input.newText)
   if (bytes > MAX_SKILL_BYTES) return `the skill would hold ${bytes} bytes, over ${MAX_SKILL_BYTES}`
   if (bytes - input.beforeBytes > MAX_GROWTH_BYTES) return `the skill would grow by ${bytes - input.beforeBytes} bytes in one change, over ${MAX_GROWTH_BYTES}`
@@ -91,7 +85,7 @@ export const install = step.code({
       const { candidate, number } = found.success
       if (draft.skill !== drafted.skill) return yield* Effect.fail("the draft's skill isn't the recorded one")
       // Chosen once, so a retry rewrites this case instead of taking the next free number.
-      const caseFile = nextCaseFile(fs.readdirSync(evalCasesFolder(machine.skillsRoot)))
+      const caseFile = nextCaseFile(yield* files.caseFiles())
       const evalCase: typeof EvalCase.Type = itemCase(draft, caseFile.replace(/\.json$/, ""))
       for (let tries = 1; ; tries++) {
         const current = yield* files.skillText(drafted.skill)
@@ -101,7 +95,7 @@ export const install = step.code({
           : { applies: true, why: "applies" }
         if (!checked.applies) return { endState: "noLongerApplies" as const, note: `skill ${drafted.skill} changed since Draft, and the winner, candidate ${number}, no longer applies to it: ${checked.why}` }
         const newText = Result.getOrThrow(applyEdits(current.text, candidate.edits))
-        const refused = refusalOf({ skillsRoot: machine.skillsRoot, skill: drafted.skill, beforeBytes: Buffer.byteLength(current.text), newText, history: draft.history, example: draft.example, caseFile })
+        const refused = refusalOf({ skill: drafted.skill, beforeBytes: Buffer.byteLength(current.text), newText, history: draft.history, example: draft.example, caseFile })
         if (refused !== undefined) return yield* Effect.fail(`Install refuses candidate ${number}: ${refused}`)
         const before = machine.now() * 1000
         const attempt = yield* Effect.result(Effect.gen(function* () {
@@ -115,11 +109,7 @@ export const install = step.code({
           return yield* Effect.fail(typeof failure === "object" && failure !== null && "reason" in failure ? String((failure as { readonly reason: unknown }).reason) : errorText(failure))
         }
         const { installed, syncListLine } = attempt.success
-        const record = { skill: installed.skill, rule: candidate.summary, wordsBefore: installed.wordsBefore, wordsAfter: installed.wordsAfter, files: installed.files.map((f) => path.relative(machine.skillsRoot, f)), rebased, syncListLine }
-        // The install record on this machine, where the skill's own rules look for it.
-        const folder = path.join(machine.cacheRoot, "installed")
-        fs.mkdirSync(folder, { recursive: true })
-        fs.writeFileSync(path.join(folder, `${path.basename(task.fields.item)}.json`), JSON.stringify({ item: task.fields.item, rule: candidate.summary, draftedOn: drafted.draftedOn, rebased, ...installed, syncListLine, at: new Date().toISOString() }, null, 1))
+        const record = { skill: installed.skill, rule: candidate.summary, wordsBefore: installed.wordsBefore, wordsAfter: installed.wordsAfter, files: installed.files, rebased, syncListLine }
         return {
           endState: "installed" as const,
           fields: { installed: record },

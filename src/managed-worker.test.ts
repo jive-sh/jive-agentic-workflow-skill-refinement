@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test"
 import { Effect } from "effect"
-import { managedWorkerTurn } from "./managed-worker"
+import { TaskSchema, Workflow } from "@jive-sh/workflow-platform"
+import { Schema } from "effect"
+import { longLivedSteps, managedWorkerTurn } from "./managed-worker"
+import { workflows } from "./generated/workflows"
 import { RefinementMachine } from "./env"
 import { Jev } from "./jev/interface"
 import { AgentRunner } from "./platform"
@@ -19,7 +22,7 @@ test("a managed worker reads budgets and takes work through authenticated, origi
       expect(new Headers(init.headers).get("authorization")).toBe("Bearer fixture-token")
       const call = JSON.parse(String(init.body))
       calls.push(call.path)
-      if (call.path === "workers:take") expect(call.args[0]).toMatchObject({ worker: "device", leaseMs: 120_000 })
+      if (call.path === "workers:take") expect(call.args[0]).toMatchObject({ worker: "device", leaseMs: 120_000, steps: longLivedSteps(workflows) })
       return Response.json({ status: "success", value: call.path === "workers:budgets" ? [] : null })
     }) as typeof fetch,
   }).pipe(
@@ -30,4 +33,27 @@ test("a managed worker reads budgets and takes work through authenticated, origi
   )
   expect(await Effect.runPromise(turn)).toEqual({ worked: false, installedTask: undefined })
   expect(calls).toEqual(["workers:budgets", "workers:take"])
+})
+
+test("a long-lived machine takes every step of these workflows but those on a compute resource", () => {
+  const task = TaskSchema.make({ fields: Schema.Struct({ n: Schema.Finite }) })
+  const split = Workflow.make({
+    name: "split", task, endStates: ["done"], budgets: { agents: 1, cpu: 1 },
+    resources: { machines: { provider: "compute", type: "worker" } },
+    events: { arrive: { kind: "task" } },
+    steps: (step) => ({
+      onMachine: step.code({ endStates: ["ok"], access: { resources: ["machines"] }, run: function* () { return { endState: "ok" as const } } }),
+      here: step.agent({ endStates: ["ok"], run: function* () { return { endState: "ok" as const } } }),
+    }),
+    lines: [
+      { from: { event: "arrive" }, to: { step: "onMachine" } },
+      { from: { step: "onMachine", endState: "ok" }, to: { step: "here" } },
+      { from: { step: "here", endState: "ok" }, to: { end: "done" } },
+    ],
+  })
+  expect(longLivedSteps([split])).toEqual([{ workflow: "split", step: "here" }])
+  // Today no step of skill refinement is on a compute resource, so the long-lived machine takes them all.
+  expect(longLivedSteps(workflows).map((s) => `${s.workflow}.${s.step}`).sort()).toEqual(
+    ["skillRefinement.ab", "skillRefinement.calibrate", "skillRefinement.choose", "skillRefinement.classify", "skillRefinement.draft", "skillRefinement.install", "skillRefinement.judge", "skillRefinementRetries.requeueDue"],
+  )
 })

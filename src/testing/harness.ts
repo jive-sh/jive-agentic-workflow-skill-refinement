@@ -6,7 +6,7 @@ import { skillRefinement } from "../generated/skillRefinement"
 import { type IJev, Jev } from "../jev/interface"
 import { OutsideServiceUnavailable } from "../outside"
 import { AgentRunner, FileStore } from "../platform"
-import { SkillFilesLive, type PullWait, type SyncedSkills } from "../skills/skill-text"
+import { SkillFiles, SkillFilesLive, type PullWait, type SyncedSkills } from "../skills/skill-text"
 import type { RefinementFields } from "../task"
 
 /**
@@ -107,6 +107,8 @@ export const runItem = async (input: {
   readonly machine?: Partial<IRefinementMachine>
   readonly syncedSkills?: SyncedSkills
   readonly pullWait?: PullWait
+  /** The synced skills the steps read and install into; absent, the skills folder itself. */
+  readonly skillFiles?: Layer.Layer<SkillFiles>
   readonly fields?: Partial<RefinementFields>
   readonly files?: Readonly<Record<string, string>>
   readonly until?: string
@@ -157,7 +159,7 @@ export const runItem = async (input: {
         return new TextEncoder().encode(text)
       },
     } as never),
-    SkillFilesLive({ root: input.skillsRoot, syncedSkills, ...(input.pullWait === undefined ? {} : { pullWait: input.pullWait }) }),
+    input.skillFiles ?? SkillFilesLive({ root: input.skillsRoot, syncedSkills, ...(input.pullWait === undefined ? {} : { pullWait: input.pullWait }) }),
   )
   let fields: RefinementFields = { ...START, ...input.fields }
   const trace: string[] = []

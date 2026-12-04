@@ -1,16 +1,11 @@
 /** What Install refuses to write, checked in code: a forged winner, a file that isn't the recorded one, a skill or name that leaves its folder, a size over its limit. */
-import { afterAll, expect, test } from "bun:test"
+import { expect, test } from "bun:test"
 import { Result } from "effect"
-import fs from "node:fs"
-import path from "node:path"
 import type { DraftFile } from "./draft-prompts"
 import { refusalOf, winnerOf } from "./install"
 import { rank } from "./judge"
 import { shaOf } from "./skills/skill-text"
-import { draftText, setUp } from "./testing/harness"
-
-const root = path.join(import.meta.dir, "../.synctest", `install-${Date.now().toString(36)}`)
-afterAll(() => { fs.rmSync(root, { recursive: true, force: true }) })
+import { draftText } from "./testing/harness"
 
 const draft = { ...(JSON.parse(draftText()) as DraftFile), skill: "jive", draftedOn: "x", raw: "" }
 const draftBytes = JSON.stringify(draft)
@@ -38,17 +33,15 @@ test.each([
   expect(Result.isFailure(found) && found.failure).toContain(why)
 })
 
-const { skillsRoot } = setUp(root, "limits")
-const allowed = { skillsRoot, skill: "agentic-collaboration", beforeBytes: 100, newText: "x".repeat(200), history: "h", example: { name: "topic-words.md", text: "t" }, caseFile: "case-02.json" }
+const allowed = { skill: "agentic-collaboration", beforeBytes: 100, newText: "x".repeat(200), history: "h", example: { name: "topic-words.md", text: "t" }, caseFile: "case-02.json" }
 
-test("a skill that is synced, with its files in their folders and within the limits, is allowed", () => {
+test("a skill with its files in their folders and within the limits, is allowed", () => {
   expect(refusalOf(allowed)).toBeUndefined()
 })
 
 test.each([
   { name: "a skill name that leaves the folder", change: { skill: "../elsewhere" } },
   { name: "a skill with a slash", change: { skill: "agentic-collaboration/evals" } },
-  { name: "a skill that isn't there", change: { skill: "no-such-skill" } },
   { name: "a skill over its size limit", change: { newText: "x".repeat(400_001) } },
   { name: "a skill growing too much in one change", change: { newText: "x".repeat(100 + 12_001) } },
   { name: "an example whose name leaves its folder", change: { example: { name: "../../SKILL.md", text: "t" } } },

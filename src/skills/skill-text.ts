@@ -37,6 +37,7 @@ export interface Installed {
   readonly afterSha: string;
   readonly wordsBefore: number;
   readonly wordsAfter: number;
+  /** The files it wrote, as paths within the synced skills (`jive/SKILL.md`). */
   readonly files: ReadonlyArray<string>;
 }
 
@@ -134,6 +135,8 @@ export interface ISkillFiles {
   readonly skillText: (skill: string) => Effect.fn.Return<SkillText, SkillFilesError>;
   /** The names of a skill's example files (`examples/*.md`), which name their topics. */
   readonly exampleNames: (skill: string) => Effect.fn.Return<ReadonlyArray<string>, SkillFilesError>;
+  /** The names of the A/B case files (`agentic-collaboration/evals/cases/*`). */
+  readonly caseFiles: () => Effect.fn.Return<ReadonlyArray<string>, SkillFilesError>;
   /**
    * Installs a change: the skill's new text, then its history entry, its example file and its A/B case. skill-sync keeps
    * the later of two edits to a file and drops the other, so an install on a copy that has not pulled another machine's
@@ -190,6 +193,11 @@ class SkillFolder implements ISkillFiles {
     return yield* attempt(`skill ${skill}'s examples could not be listed`, () => (fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith('.md')).sort() : []));
   }
 
+  *caseFiles(): Effect.fn.Return<ReadonlyArray<string>, SkillFilesError> {
+    const dir = path.join(this.root, 'agentic-collaboration', 'evals', 'cases');
+    return yield* attempt('the A/B cases could not be listed', () => (fs.existsSync(dir) ? fs.readdirSync(dir).sort() : []));
+  }
+
   /** The skill's latest synced edit that this copy has not pulled yet, after waiting up to `pullWait` for the pull; none once pulled. */
   private *unpulledEdit(skill: string): Effect.fn.Return<SyncedEdit | null, SkillFilesError> {
     const dir = path.join(this.root, skill);
@@ -240,7 +248,7 @@ class SkillFolder implements ISkillFiles {
       fs.writeFileSync(exampleFile, input.example.text);
       fs.writeFileSync(caseFile, input.evalCase.json);
     });
-    return { skill: input.skill, beforeSha: before.sha, afterSha: shaOf(input.newText), wordsBefore: words(before.text), wordsAfter: words(input.newText), files: [skillFile, historyFile, exampleFile, caseFile] };
+    return { skill: input.skill, beforeSha: before.sha, afterSha: shaOf(input.newText), wordsBefore: words(before.text), wordsAfter: words(input.newText), files: [skillFile, historyFile, exampleFile, caseFile].map((file) => path.relative(this.root, file)) };
   }
 
   *syncedUp(): Effect.fn.Return<boolean, SkillFilesError> {

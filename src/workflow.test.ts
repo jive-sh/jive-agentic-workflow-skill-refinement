@@ -17,10 +17,10 @@ test("one item is classified, drafted, A/B tested, judged and installed, its rec
   expect(skill).toContain(BETTER)
   expect(fs.readFileSync(path.join(skillDir, "history.md"), "utf8")).toContain('"reply first"')
   expect(fs.existsSync(path.join(skillDir, "examples", "tool-call-before-reply.md"))).toBe(true)
-  expect(fs.existsSync(path.join(skillDir, "evals", "cases", "case-02.json"))).toBe(true)
+  expect(fs.existsSync(path.join(skillDir, "evals", "cases", "case-03.json"))).toBe(true)
   expect(done.fields.installed).toMatchObject({ skill: "agentic-collaboration", rebased: false, rule: "makes the rule prominent" })
-  const record = JSON.parse(fs.readFileSync(path.join(path.dirname(skillsRoot), "cache", "installed", `${done.fields.item}.json`), "utf8")) as { item: string; rule: string }
-  expect(record).toMatchObject({ item: done.fields.item, rule: "makes the rule prominent" })
+  // The record is the task's own, its files named within the synced skills, so it needs no particular machine.
+  expect(done.fields.installed?.files).toEqual(["agentic-collaboration/SKILL.md", "agentic-collaboration/history.md", "agentic-collaboration/examples/tool-call-before-reply.md", "agentic-collaboration/evals/cases/case-03.json"])
   // Three chosen cases and the item's own, under the current text and the one candidate that applies, two samples each.
   expect(calls.filter((c) => c === "reply").length).toBe(4 * 2 * 2)
   // Two action cases (case-01 and the item's own), two versions, two samples, and calibration's one grade of case-01's original.

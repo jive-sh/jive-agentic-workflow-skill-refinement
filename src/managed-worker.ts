@@ -1,11 +1,11 @@
 import { ConvexHttpClient } from "convex/browser"
 import { makeFunctionReference } from "convex/server"
-import { AgentRunner as Agents, FileStore as Files, Tasks } from "@jive-sh/workflow-platform"
+import { AgentRunner as Agents, computeResourcesOf, FileStore as Files, Tasks, type Workflow } from "@jive-sh/workflow-platform"
 import { ConvexWorkflowPlatformClient, WorkflowPlatformClient, workOnce } from "@jive-sh/workflow-platform/worker/index.ts"
 import { Effect, Layer, Option } from "effect"
 import { JUDGE_BASELINES, RefinementMachine, type IRefinementMachine } from "./env"
 import { JevLive, type JevConfig } from "./jev/impl"
-import { SkillFilesLive, type SyncedSkills } from "./skills/skill-text"
+import { SkillSyncServiceFilesLive, type SkillSyncServiceRequest } from "./skills/skill-sync-service"
 import { WriterLive, type WriterConfig } from "./writer/impl"
 import { Writer } from "./writer/interface"
 
@@ -23,17 +23,20 @@ const functions = {
   budgets: makeFunctionReference<"query">("workers:budgets"),
 }
 
-/** The daemon supplies the same local skills, model configuration, and account it already uses. */
+/**
+ * The daemon supplies its machine's model configuration and account, and its own sign-in to skill-sync's service, which
+ * every step reads the skills from and Install writes them through.
+ */
 export const managedWorkerServices = (input: {
   readonly machine: IRefinementMachine
-  readonly syncedSkills: SyncedSkills
+  readonly skillSync: SkillSyncServiceRequest
   readonly jev: JevConfig
   readonly writer: WriterConfig
   readonly writeTranscript: RunFiles["write"]
 }) => Layer.mergeAll(
   Layer.succeed(RefinementMachine, input.machine),
   JevLive(input.jev),
-  SkillFilesLive({ root: input.machine.skillsRoot, syncedSkills: input.syncedSkills }),
+  SkillSyncServiceFilesLive({ request: input.skillSync }),
   Layer.effect(Agents.AgentRunner, Effect.gen(function* () {
     const writer = yield* Writer
     return {
@@ -62,6 +65,15 @@ export const managedWorkerServices = (input: {
     } satisfies Agents.IAgentRunner
   })).pipe(Layer.provide(WriterLive(input.writer))),
 )
+
+/**
+ * The steps a long-lived machine takes: every code and agent step but those on a compute resource, which the
+ * organization's launcher runs on machines of their own. Pure.
+ */
+export const longLivedSteps = (workflows: ReadonlyArray<Workflow.WorkflowDefinition<any, any, any>>) => workflows.flatMap((workflow) => {
+  const onCompute = new Set(computeResourcesOf(workflow.graph).flatMap((r) => r.steps))
+  return Object.keys(workflow.runnableSteps).filter((step) => !onCompute.has(step)).map((step) => ({ workflow: workflow.name, step }))
+})
 
 /** A single platform turn. The daemon supplies machine services and a fresh token for each request. */
 export const managedWorkerTurn = (input: {
@@ -105,7 +117,7 @@ export const managedWorkerTurn = (input: {
     if (files === undefined) throw new Error("Worker turn has no claimed run")
     return files
   }
-  const result = yield* Effect.gen(() => workOnce({ worker: input.worker, workflows, leaseMs: 120_000 })).pipe(
+  const result = yield* Effect.gen(() => workOnce({ worker: input.worker, workflows, steps: longLivedSteps(workflows), leaseMs: 120_000 })).pipe(
     Effect.provideService(WorkflowPlatformClient, new WorkerClient(client, functions)),
     // The platform replaces this with its run-bound Tasks service after claiming a step.
     Effect.provideService(Tasks.Tasks, {
@@ -129,7 +141,7 @@ export const managedWorkerTurn = (input: {
 export const runManagedTurn = async (input: Parameters<typeof managedWorkerTurn>[0] & {
   readonly skillsRoot: string
   readonly cacheRoot: string
-  readonly syncedSkills: SyncedSkills
+  readonly skillSync: SkillSyncServiceRequest
   readonly jev: JevConfig
   readonly writer: WriterConfig
 }) => {
@@ -143,7 +155,7 @@ export const runManagedTurn = async (input: Parameters<typeof managedWorkerTurn>
       jevModel: input.jev.model, writerModel: input.writer.model,
       name: input.worker, now: () => Date.now() / 1000, baselines: JUDGE_BASELINES,
     },
-    syncedSkills: input.syncedSkills,
+    skillSync: input.skillSync,
     jev: input.jev,
     writer: input.writer,
     writeTranscript: async (transcript) => {
