@@ -7,7 +7,8 @@ import { Effect, Result } from 'effect';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { applyEdits, lineBudgetOf, pointedSections, sectionsOf, sentencesRemoved, shaOf, SkillFiles, SkillFilesLive, skillsTextSha, syncedEditOf, type PullWait, type SyncedSkills } from './skill-text';
+import { SkillFilesLive, type PullWait } from '../testing/skill-folder';
+import { applyEdits, lineBudgetOf, pointedSections, sectionsOf, sentencesRemoved, shaOf, SkillFiles, syncedEditOf, type SyncedSkills } from './skill-text';
 
 const root = path.join(import.meta.dir, '../../.synctest', `skill-text-${Date.now().toString(36)}`);
 afterAll(() => { fs.rmSync(root, { recursive: true, force: true }); });
@@ -112,14 +113,15 @@ test("a skill's line budget counts its lines against the cap it states, and a sk
   expect(lineBudgetOf('a\nb\n')).toBeNull();
 });
 
-test("one hash of the skills' text, which changes with any skill's text and with no other file", () => {
+test("one hash of the skills' text, which changes with any skill's text and with no other file", async () => {
   const skills = path.join(root, 'hash');
   for (const s of ['a', 'b']) { fs.mkdirSync(path.join(skills, s), { recursive: true }); fs.writeFileSync(path.join(skills, s, 'SKILL.md'), `# ${s}\n`); }
-  const before = skillsTextSha(skills);
+  const sha = () => Effect.runPromise(Effect.provide(Effect.flatMap(SkillFiles, (files) => Effect.gen(() => files.textSha())), SkillFilesLive({ root: skills, syncedSkills: async () => [] })));
+  const before = await sha();
   fs.writeFileSync(path.join(skills, 'b', 'history.md'), 'not read');
-  expect(skillsTextSha(skills)).toBe(before);
+  expect(await sha()).toBe(before);
   fs.appendFileSync(path.join(skills, 'b', 'SKILL.md'), '- a rule\n');
-  expect(skillsTextSha(skills)).not.toBe(before);
+  expect(await sha()).not.toBe(before);
 });
 
 test("a section that points to another skill's section for a rule names that section and its subsections, and only those", () => {

@@ -1,7 +1,5 @@
 import { OutsideServiceUnavailable } from '../outside';
 import { Effect, Layer, Schema } from 'effect';
-import fs from 'node:fs';
-import path from 'node:path';
 import { Writer, WriterError, type IWriter, type Written } from './interface';
 
 /** Claude's own words where it could not do the work: "You've hit your weekly limit · resets 6am (UTC)", a 429, a 529. */
@@ -40,9 +38,10 @@ class ClaudeCliWriter implements IWriter {
   *write(input: { readonly system: string; readonly prompt: string }): Effect.fn.Return<Written, WriterError | OutsideServiceUnavailable> {
     const { config } = this;
     // The system prompt goes in a file: a skill is longer than an argument should carry.
-    const systemFile = path.join(config.scratch, `system-${Bun.hash(input.system).toString(36)}.md`);
-    yield* Effect.try({
-      try: () => { fs.mkdirSync(config.scratch, { recursive: true }); if (!fs.existsSync(systemFile)) fs.writeFileSync(systemFile, input.system); },
+    // Bun's own file calls (`Bun.write` makes the folder), so no Node module is imported into the bundle the workflows are in.
+    const systemFile = `${config.scratch}/system-${Bun.hash(input.system).toString(36)}.md`;
+    yield* Effect.tryPromise({
+      try: async () => { if (!(await Bun.file(systemFile).exists())) await Bun.write(systemFile, input.system); },
       catch: (e) => new WriterError({ reason: `the system prompt file could not be written: ${String(e)}` }),
     });
     const out = yield* Effect.tryPromise({

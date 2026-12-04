@@ -98,7 +98,7 @@ test("a skill not on the synced list is none to read or install", async () => {
 
 test("the case files and examples are read from the service's index, every page of it", async () => {
   const { layer } = serviceOf("listing", { pageSize: 2 })
-  const result = await withFiles(layer, (files) => Effect.gen(function* () { return { cases: yield* files.caseFiles(), sections: (yield* files.sections()).map((s) => s.skill) } }))
+  const result = await withFiles(layer, (files) => Effect.gen(function* () { return { cases: (yield* files.cases()).map((c) => c.name), sections: (yield* files.sections()).map((s) => s.skill) } }))
   expect(Result.isSuccess(result) && result.success.cases).toEqual(["case-01.json", "case-02.json", "good-01.json"])
   expect(Result.isSuccess(result) && [...new Set(result.success.sections)]).toEqual(["agentic-collaboration", "autonomous-skill-refinement"])
 })

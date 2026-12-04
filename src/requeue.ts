@@ -4,11 +4,11 @@ import { Effect, Schema } from "effect"
 import { draftVersion } from "./draft-prompts"
 import { RefinementMachine, readText } from "./env"
 import { judgeVersion } from "./evals/cases"
-import { shaOf, skillsTextSha, SkillFiles } from "./skills/skill-text"
+import { shaOf, SkillFiles } from "./skills/skill-text"
 
 /** Everything an item runs on beyond its text, on this machine: the skills' text, Draft's and the judge's versions and the models. */
-export const machineInputsOf = (machine: { readonly skillsRoot: string; readonly jevModel: string; readonly writerModel: string }): string =>
-  JSON.stringify({ judge: judgeVersion(), draft: draftVersion(), skills: skillsTextSha(machine.skillsRoot), jev: machine.jevModel, writer: machine.writerModel })
+export const machineInputsOf = (input: { readonly machine: { readonly jevModel: string; readonly writerModel: string }; readonly skillsSha: string }): string =>
+  JSON.stringify({ judge: judgeVersion(), draft: draftVersion(), skills: input.skillsSha, jev: input.machine.jevModel, writer: input.machine.writerModel })
 
 /** An item's inputs: its own text and everything beyond it. */
 export const inputsOf = (itemText: string, machineInputs: string): string => shaOf(`${itemText}\n${machineInputs}`)
@@ -46,9 +46,10 @@ export const requeueDue = step.code({
   run: function* () {
     const machine = yield* RefinementMachine
     const tasks = yield* Tasks
-    if (!(yield* (yield* SkillFiles).syncedUp())) return { endState: "checked" as const, note: "this machine's skills aren't up to date with the synced list; nothing is compared" }
+    const files = yield* SkillFiles
+    if (!(yield* files.syncedUp())) return { endState: "checked" as const, note: "this machine's skills aren't up to date with the synced list; nothing is compared" }
     const now = machine.now()
-    const machineInputs = machineInputsOf(machine)
+    const machineInputs = machineInputsOf({ machine, skillsSha: yield* files.textSha() })
     const others: Array<{ readonly workflow: string; readonly taskId: string; readonly note: string; readonly requeue: { readonly event: string } }> = []
     const seen: Array<string> = []
     for (const end of PARKED) {

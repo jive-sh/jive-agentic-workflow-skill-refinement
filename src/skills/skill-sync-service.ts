@@ -4,7 +4,7 @@
  * skills folder and no particular machine. Every machine's skill-sync daemon then pulls what was installed.
  */
 import { Effect, Layer, Schema } from 'effect';
-import { type Installed, type ISkillFiles, type ListedSkill, sectionsOf, shaOf, SkillChangedError, SkillFiles, SkillFilesError, type SkillSection, type SkillText, syncedEditOf } from './skill-text';
+import { type CaseFile, type Installed, type ISkillFiles, type ListedSkill, sectionsOf, shaOf, SkillChangedError, SkillFiles, SkillFilesError, type SkillSection, skillsTextShaOf, type SkillText, syncedEditOf, words } from './skill-text';
 
 /**
  * One request to skill-sync's service, signed in as the machine the caller runs on: `path` is the service's own (`/files`,
@@ -19,6 +19,8 @@ const Refused = Schema.Struct({ currentHash: Schema.NullOr(Schema.String) });
 
 /** Where the A/B cases are, in the synced skills. */
 const CASES = 'agentic-collaboration/evals/cases/';
+/** Files read from the service at once. */
+const READS_AT_ONCE = 8;
 /** How often a history entry is appended again when another write to that file lands in between. */
 const HISTORY_TRIES = 3;
 
@@ -110,8 +112,15 @@ class SkillSyncServiceFiles implements ISkillFiles {
     return [...(yield* this.index()).keys()].filter((p) => p.startsWith(prefix) && p.endsWith('.md') && !p.slice(prefix.length).includes('/')).map((p) => p.slice(prefix.length)).sort();
   }
 
-  *caseFiles(): Effect.fn.Return<ReadonlyArray<string>, SkillFilesError> {
-    return [...(yield* this.index()).keys()].filter((p) => p.startsWith(CASES) && !p.slice(CASES.length).includes('/')).map((p) => p.slice(CASES.length)).sort();
+  *cases(): Effect.fn.Return<ReadonlyArray<CaseFile>, SkillFilesError> {
+    const held = [...(yield* this.index())].filter(([p]) => p.startsWith(CASES) && !p.slice(CASES.length).includes('/')).sort((a, b) => (a[0] < b[0] ? -1 : 1));
+    return yield* Effect.forEach(held, ([p, hash]) => Effect.map(Effect.gen(() => this.content(p, hash)), (text) => ({ name: p.slice(CASES.length), text })), { concurrency: READS_AT_ONCE });
+  }
+
+  *textSha(): Effect.fn.Return<string, SkillFilesError> {
+    const index = yield* this.index();
+    const synced = (yield* this.listed()).filter((s) => index.has(`${s.name}/SKILL.md`));
+    return skillsTextShaOf(yield* Effect.forEach(synced, (s) => Effect.gen(() => this.textOf({ skill: s.name, index, synced })), { concurrency: READS_AT_ONCE }));
   }
 
   *install(input: Parameters<ISkillFiles['install']>[0]): Effect.fn.Return<Installed, SkillFilesError | SkillChangedError> {
@@ -142,7 +151,6 @@ class SkillSyncServiceFiles implements ISkillFiles {
       if (index.get(file.path) === shaOf(file.text)) continue;
       if (!(yield* this.put({ path: file.path, text: file.text, ifHash: null }))) return yield* Effect.fail(new SkillFilesError({ reason: `${file.what} already exists` }));
     }
-    const words = (text: string) => text.split(/\s+/).filter(Boolean).length;
     return { skill: input.skill, beforeSha: before.sha, afterSha: shaOf(input.newText), wordsBefore: words(before.text), wordsAfter: words(input.newText), files: [skillFile, historyFile, exampleFile, caseFile] };
   }
 

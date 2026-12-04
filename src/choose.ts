@@ -1,9 +1,6 @@
 import { FileStore } from "./platform"
-import { Effect } from "effect"
-import fs from "node:fs"
-import path from "node:path"
-import { evalCasesFolder } from "./calibrate"
-import { caseSummary, readCases } from "./evals/cases"
+import { Effect, Option } from "effect"
+import { caseSummary, casesOf } from "./evals/cases"
 import { sectionCriteria } from "./classify"
 import { RefinementMachine } from "./env"
 import { Jev } from "./jev/interface"
@@ -28,19 +25,20 @@ export const choose = step.code({
       if (classified === null) return yield* Effect.fail("Classify has not run on this item")
       const machine = yield* RefinementMachine
       const spend = new JevSpend()
-      const sections = yield* (yield* SkillFiles).sections()
+      const files = yield* SkillFiles
+      const sections = yield* files.sections()
       const criteria = sectionCriteria(sections)
       const version = shaOf(JSON.stringify(criteria))
-      const cases = yield* readCases(evalCasesFolder(machine.skillsRoot))
+      const cases = yield* casesOf(yield* files.cases())
       const owners = yield* Effect.forEach(cases, (c) => Effect.gen(function* () {
-        const file = path.join(machine.cacheRoot, "case-sections", `${shaOf(JSON.stringify(c))}-${version}.json`)
-        if (fs.existsSync(file)) return { id: c.id, section: String((JSON.parse(fs.readFileSync(file, "utf8")) as { readonly section: unknown }).section) }
+        const key = `case-sections/${shaOf(JSON.stringify(c))}-${version}.json`
+        const cached = yield* machine.cache.read(key)
+        if (Option.isSome(cached)) return { id: c.id, section: String((JSON.parse(cached.value) as { readonly section: unknown }).section) }
         const asked = yield* askJev(spend, {
           state: { example: caseSummary(c) },
           questions: { section: { type: "choice", instructions: "Which section of the skills holds the rule whose breaking this example shows?", criteria } },
         })
-        fs.mkdirSync(path.dirname(file), { recursive: true })
-        fs.writeFileSync(file, JSON.stringify({ case: c.id, section: asked.answers.section.choice, confidence: asked.answers.section.confidence }))
+        yield* machine.cache.write({ key, text: JSON.stringify({ case: c.id, section: asked.answers.section.choice, confidence: asked.answers.section.confidence }) })
         return { id: c.id, section: asked.answers.section.choice }
       }), { concurrency: 8 })
       const chosen = owners.filter((o) => o.section === classified.section).map((o) => o.id)

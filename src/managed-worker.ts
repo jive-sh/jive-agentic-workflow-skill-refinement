@@ -1,9 +1,12 @@
 import { ConvexHttpClient } from "convex/browser"
 import { makeFunctionReference } from "convex/server"
 import { AgentRunner as Agents, computeResourcesOf, FileStore as Files, Tasks, type Workflow } from "@jive-sh/workflow-platform"
-import { ConvexWorkflowPlatformClient, WorkflowPlatformClient, workOnce } from "@jive-sh/workflow-platform/worker/index.ts"
+// The worker loop's own modules, not its index, whose file store needs `node:crypto`: this module is bundled into Convex
+// with the workflows, from the package's root.
+import { ConvexWorkflowPlatformClient, WorkflowPlatformClient } from "@jive-sh/workflow-platform/worker/platform-client.js"
+import { workOnce } from "@jive-sh/workflow-platform/worker/worker.js"
 import { Effect, Layer, Option } from "effect"
-import { JUDGE_BASELINES, RefinementMachine, type IRefinementMachine } from "./env"
+import { type IMachineCache, JUDGE_BASELINES, RefinementMachine, type IRefinementMachine } from "./env"
 import { JevLive, type JevConfig } from "./jev/impl"
 import { SkillSyncServiceFilesLive, type SkillSyncServiceRequest } from "./skills/skill-sync-service"
 import { WriterLive, type WriterConfig } from "./writer/impl"
@@ -138,8 +141,19 @@ export const managedWorkerTurn = (input: {
   }
 })
 
+/** A cache in a folder of the machine (`root`), each key a file under it. Bun's own file calls, so no Node module is imported. */
+export const folderCache = (root: string): IMachineCache => ({
+  *read(key) {
+    const file = Bun.file(`${root}/${key}`)
+    return (yield* Effect.promise(() => file.exists())) ? Option.some(yield* Effect.promise(() => file.text())) : Option.none()
+  },
+  *write(input) {
+    yield* Effect.promise(() => Bun.write(`${root}/${input.key}`, input.text))
+  },
+})
+
 export const runManagedTurn = async (input: Parameters<typeof managedWorkerTurn>[0] & {
-  readonly skillsRoot: string
+  /** The machine's folder for the workflow's caches, never synced. */
   readonly cacheRoot: string
   readonly skillSync: SkillSyncServiceRequest
   readonly jev: JevConfig
@@ -151,7 +165,7 @@ export const runManagedTurn = async (input: Parameters<typeof managedWorkerTurn>
     filesForRun: (run) => { files = input.filesForRun(run); return files },
   }).pipe(Effect.provide(managedWorkerServices({
     machine: {
-      skillsRoot: input.skillsRoot, cacheRoot: input.cacheRoot,
+      cache: folderCache(input.cacheRoot),
       jevModel: input.jev.model, writerModel: input.writer.model,
       name: input.worker, now: () => Date.now() / 1000, baselines: JUDGE_BASELINES,
     },

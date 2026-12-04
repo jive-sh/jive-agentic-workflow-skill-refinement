@@ -1,17 +1,21 @@
 import { FileStore } from "./platform"
 import type { TaskFile } from "@jive-sh/workflow-platform"
-import { Context, Effect } from "effect"
+import { Context, Effect, type Option } from "effect"
 import OPUS_ACTION_JUDGE_ORIGINAL from "./evals/opus-action-judge-original.json"
 import OPUS_JUDGE_ORIGINAL from "./evals/opus-judge-original.json"
 import { judgeVersion } from "./evals/cases"
 import { OutsideServiceUnavailable } from "./outside"
 
-/** Where one machine keeps the skills and the workflow's caches, and which models its calls run on: what every step needs beyond its task. */
+/** A machine's own cache of what a step worked out once (the judge's calibration, each A/B case's section), never synced. */
+export interface IMachineCache {
+  /** The text kept under `key` (a path of plain words, such as `judge-calibration/<hash>.json`), if any. */
+  read(key: string): Effect.fn.Return<Option.Option<string>>
+  write(input: { readonly key: string; readonly text: string }): Effect.fn.Return<void>
+}
+
+/** The machine a step runs on: its cache, and which models its calls run on: what every step needs beyond its task and the skills. */
 export interface IRefinementMachine {
-  /** The synced skills folder the workflow reads and installs into. */
-  readonly skillsRoot: string
-  /** This machine's caches (the judge's calibration, each A/B case's section), never synced. */
-  readonly cacheRoot: string
+  readonly cache: IMachineCache
   readonly jevModel: string
   readonly writerModel: string
   /** The machine's name, for records. */

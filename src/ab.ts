@@ -1,9 +1,8 @@
 import { AgentRunner, FileStore } from "./platform"
 import { Effect } from "effect"
-import { evalCasesFolder } from "./calibrate"
 import { type DraftFile, itemCase, roundFile, SAMPLES, testedVersions } from "./draft-prompts"
 import { RefinementMachine, jsonFile, readJson } from "./env"
-import { type EvalCase, readCases, writerPrompt, writerSystem } from "./evals/cases"
+import { casesOf, type EvalCase, writerPrompt, writerSystem } from "./evals/cases"
 import { SkillFiles } from "./skills/skill-text"
 import { guarded, RETRIES, step, write } from "./steps-shared"
 
@@ -26,13 +25,13 @@ export const ab = step.agent({
   retries: RETRIES,
   run: function* (task) {
     return yield* guarded(function* () {
-      const machine = yield* RefinementMachine
       const round = task.fields.round
       const drafted = task.fields.draft
       if (drafted === null) return yield* Effect.fail("Draft has not run on this item")
       const reply = yield* readJson<DraftFile>(task.files, drafted.file)
-      const current = (yield* (yield* SkillFiles).skillText(drafted.skill)).text
-      const all = yield* readCases(evalCasesFolder(machine.skillsRoot))
+      const files = yield* SkillFiles
+      const current = (yield* files.skillText(drafted.skill)).text
+      const all = yield* casesOf(yield* files.cases())
       const cases = [...all.filter((c) => (task.fields.chosenCases ?? []).includes(c.id)), itemCase(reply, `this item (${task.fields.item})`)]
       const kept = task.fields.currentText
       const reused = kept !== null && kept.sha === drafted.draftedOn ? (yield* readJson<ReadonlyArray<WrittenReply>>(task.files, kept.replies)).filter((w) => w.version === 0) : []

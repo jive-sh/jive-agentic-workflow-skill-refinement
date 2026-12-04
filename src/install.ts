@@ -85,7 +85,7 @@ export const install = step.code({
       const { candidate, number } = found.success
       if (draft.skill !== drafted.skill) return yield* Effect.fail("the draft's skill isn't the recorded one")
       // Chosen once, so a retry rewrites this case instead of taking the next free number.
-      const caseFile = nextCaseFile(yield* files.caseFiles())
+      const caseFile = nextCaseFile((yield* files.cases()).map((c) => c.name))
       const evalCase: typeof EvalCase.Type = itemCase(draft, caseFile.replace(/\.json$/, ""))
       for (let tries = 1; ; tries++) {
         const current = yield* files.skillText(drafted.skill)

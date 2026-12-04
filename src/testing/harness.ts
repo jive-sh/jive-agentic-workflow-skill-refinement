@@ -6,7 +6,9 @@ import { skillRefinement } from "../generated/skillRefinement"
 import { type IJev, Jev } from "../jev/interface"
 import { OutsideServiceUnavailable } from "../outside"
 import { AgentRunner, FileStore } from "../platform"
-import { SkillFiles, SkillFilesLive, type PullWait, type SyncedSkills } from "../skills/skill-text"
+import { folderCache } from "../managed-worker"
+import { SkillFiles, type SyncedSkills } from "../skills/skill-text"
+import { SkillFilesLive, type PullWait } from "./skill-folder"
 import type { RefinementFields } from "../task"
 
 /**
@@ -127,8 +129,7 @@ export const runItem = async (input: {
   for (const [name, text] of Object.entries(input.files ?? { "item.md": 'His words: "reply first". What drew it: I ran a tool before replying.' })) put(name, text)
   const now = input.now ?? (() => Date.now() / 1000)
   const machine: IRefinementMachine = {
-    skillsRoot: input.skillsRoot,
-    cacheRoot: path.join(path.dirname(input.skillsRoot), "cache"),
+    cache: folderCache(path.join(path.dirname(input.skillsRoot), "cache")),
     jevModel: "jev-latest",
     writerModel: "claude-opus-5-5",
     name: "testbox",

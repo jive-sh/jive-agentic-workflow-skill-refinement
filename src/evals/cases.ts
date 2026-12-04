@@ -5,8 +5,7 @@
  * installing).
  */
 import { Data, Effect, Schema } from 'effect';
-import fs from 'node:fs';
-import path from 'node:path';
+import type { CaseFile } from '../skills/skill-text';
 
 export const EvalCase = Schema.Struct({
   id: Schema.String,
@@ -23,12 +22,10 @@ export class CasesError extends Data.TaggedError('CasesError')<{ readonly reason
 
 const decodeCase = Schema.decodeUnknownEffect(Schema.fromJsonString(EvalCase));
 
-/** Every case that can be replayed: a reply case with its intended meaning, or an action case with its state. */
-export const readCases = (folder: string): Effect.Effect<ReadonlyArray<EvalCase>, CasesError> => Effect.gen(function* () {
-  const files = yield* Effect.try({ try: () => fs.readdirSync(folder).filter((f) => f.endsWith('.json')).sort(), catch: (e) => new CasesError({ reason: `the cases could not be listed: ${String(e)}` }) });
+/** Every case of these files that can be replayed: a reply case with its intended meaning, or an action case with its state. */
+export const casesOf = (files: ReadonlyArray<CaseFile>): Effect.Effect<ReadonlyArray<EvalCase>, CasesError> => Effect.gen(function* () {
   const out: EvalCase[] = [];
-  for (const f of files) {
-    const text = yield* Effect.try({ try: () => fs.readFileSync(path.join(folder, f), 'utf8'), catch: (e) => new CasesError({ reason: `${f} could not be read: ${String(e)}` }) });
+  for (const { name: f, text } of [...files].filter((file) => file.name.endsWith('.json')).sort((a, b) => (a.name < b.name ? -1 : 1))) {
     const c = yield* Effect.mapError(decodeCase(text), (e) => new CasesError({ reason: `${f} is not a case: ${e.message}` }));
     if (replayable(c)) out.push(c);
   }
