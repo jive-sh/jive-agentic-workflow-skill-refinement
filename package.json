@@ -47,11 +47,13 @@
     "effect": "^4.1.7"
   },
   "devDependencies": {
-    "@jive-sh/workflow-platform": "1.7.2",
+    "@jive-sh/workflow-platform": "1.14.0",
     "@types/bun": "^1.4.5",
     "convex": "^1.51.0",
     "effect": "4.1.7",
     "jive-abstract-agentic-workflow": "0.2.0",
+    "jive-abstract-connector-classifier": "https://codeload.github.com/jive-sh/jive-abstract-connector-classifier/tar.gz/2e71e7dc5e17c092806e04e75c1a0fcccb951e59",
+    "jive-abstract-connector-skill-files": "https://codeload.github.com/jive-sh/jive-abstract-connector-skill-files/tar.gz/1d5adef3880f754b5c3f0f983e8732dccac16644",
     "typescript": "^5.9.3"
   }
 }

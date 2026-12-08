@@ -24,12 +24,16 @@ export const errorText = (e: unknown): string => (typeof e === "string" ? e : e 
  */
 export const guarded = function* <Eff extends Effect.Effect<any, any, any>, A>(body: () => Generator<Eff, A, any>) {
   const machine = yield* RefinementMachine
+  return yield* guardedAt(machine.now, body)
+}
+
+export const guardedAt = function* <Eff extends Effect.Effect<any, any, any>, A>(now: () => number, body: () => Generator<Eff, A, any>) {
   const run = Effect.gen(body)
   const result = yield* Effect.result(run)
   if (Result.isSuccess(result)) return result.success
   const outside = outsideFailureOf(result.failure)
   if (outside === undefined) return yield* Effect.fail(errorText(result.failure))
-  const at = machine.now()
+  const at = now()
   return {
     endState: "waitingOnService" as const,
     fields: { retryAt: retryAtOf({ message: `${outside.service}: ${outside.reason}`, at }) },
