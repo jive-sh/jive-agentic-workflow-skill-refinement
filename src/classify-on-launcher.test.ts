@@ -39,8 +39,8 @@ const task: TakenStep = {
     notes: [],
   },
   resources: {
-    classifier: { connection: "classifier:fixture", provider: "classifier", type: "classifier", instance: model },
-    skills: { connection: "skill-files:fixture", provider: "skill-files", type: "library", instance: library },
+    classifier: { connection: "fixture:account", provider: "classifier", type: "classifier", instance: model },
+    skills: { connection: "fixture:account", provider: "skill-files", type: "library", instance: library },
   },
 }
 
