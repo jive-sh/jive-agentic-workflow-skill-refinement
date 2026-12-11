@@ -54,6 +54,6 @@ test("a long-lived machine takes every step of these workflows but those on a co
   expect(longLivedSteps([split])).toEqual([{ workflow: "split", step: "here" }])
   // Today no step of skill refinement is on a compute resource, so the long-lived machine takes them all.
   expect(longLivedSteps(workflows).map((s) => `${s.workflow}.${s.step}`).sort()).toEqual(
-    ["skillRefinement.ab", "skillRefinement.calibrate", "skillRefinement.choose", "skillRefinement.classify", "skillRefinement.draft", "skillRefinement.install", "skillRefinement.judge", "skillRefinementRetries.requeueDue"],
+    ["skillRefinement.ab", "skillRefinement.calibrate", "skillRefinement.choose", "skillRefinement.classify", "skillRefinement.draft", "skillRefinement.install", "skillRefinement.judge", "skillRefinement.requeueDue"],
   )
 })

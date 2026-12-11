@@ -1,6 +1,5 @@
-import { TaskSchema, Workflow } from "@jive-sh/workflow-platform"
 import { FileStore, Tasks } from "./platform"
-import { Effect, Schema } from "effect"
+import { step } from "./steps-shared"
 import { draftVersion } from "./draft-prompts"
 import { RefinementMachine, readText } from "./env"
 import { judgeVersion } from "./evals/cases"
@@ -28,16 +27,18 @@ export const rerunOf = (input: {
   return input.inputs !== null && input.inputs !== input.currentInputs ? "what it ran on changed: its text, a skill, Draft, the judge or a model" : undefined
 }
 
-/** One turn of the retries workflow: it carries nothing, since the timer makes it. */
-export const requeueTask = TaskSchema.make({ fields: Schema.Struct({ turn: Schema.Finite.pipe(Schema.withDecodingDefaultKey(Effect.succeed(0))) }) })
+/**
+ * The fields of the task each turn of the 5-minute timer starts (`jive:turn` in the diagram): a turn carries no feedback
+ * item, so it names none, and `refinementTask` keeps refusing a feedback task without its item and machine.
+ */
+export const requeueTurn = { item: "", machine: "" }
 
 /** The ends a parked item can be sent back from, and the event it is sent back through. */
 const PARKED = ["noWinner", "noCandidate", "noLongerApplies", "judgeNotCalibrated", "waitingOnService", "failed"] as const
 
-const step = Workflow.stepsOf(requeueTask)
-
 /**
- * Sends back each parked item whose reason to wait is gone (`rerunOf`). It acts only while this machine's skills are up to
+ * The step the workflow's 5-minute timer starts, on a turn task that carries no item of its own. It sends back each
+ * parked item whose reason to wait is gone (`rerunOf`). It acts only while this machine's skills are up to
  * date with the synced list, so a copy that hasn't pulled an edit yet never counts it as a changed input.
  */
 export const requeueDue = step.code({
