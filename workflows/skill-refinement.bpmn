@@ -1,14 +1,18 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- Skill refinement: one feedback item becomes a tested change to the synced skills. Each element binds by its jive:
-     attribute to a value src/index.ts exports; positions are added by bpmn-auto-layout. -->
+<!-- Each element binds by its jive: attribute to a value src/index.ts exports; positions are added by bpmn-auto-layout. -->
 <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
                   xmlns:jive="https://jive.sh/schema/workflow/1"
                   id="skillRefinementDefinitions" targetNamespace="https://jive.sh/workflows">
   <bpmn:message id="feedbackItem" name="feedback item" />
   <bpmn:signal id="rerunSignal" name="run again" />
   <bpmn:process id="skillRefinement" name="Skill refinement" isExecutable="true" jive:export="skillRefinement" jive:module="./src/skill-refinement.ts">
+    <bpmn:documentation>One feedback item becomes a tested change to the synced skills. Every 5 minutes, Requeue due sends parked items back when their reason to wait is gone: a Claude or Jev reset passed, or what they ran on changed.</bpmn:documentation>
     <bpmn:startEvent id="itemArrives" name="a feedback item arrives" jive:kind="task" jive:schema="refinementTask"><bpmn:outgoing>toCalibrateFirst</bpmn:outgoing><bpmn:messageEventDefinition messageRef="feedbackItem" /></bpmn:startEvent>
     <bpmn:startEvent id="rerun" name="run again" jive:kind="request"><bpmn:outgoing>toCalibrateAgain</bpmn:outgoing><bpmn:signalEventDefinition signalRef="rerunSignal" /></bpmn:startEvent>
+    <bpmn:startEvent id="everyFiveMinutes" name="every 5 minutes" jive:kind="timer" jive:turn="requeueTurn"><bpmn:outgoing>toRequeueDue</bpmn:outgoing><bpmn:timerEventDefinition><bpmn:timeCycle xsi:type="bpmn:tFormalExpression">R/PT5M</bpmn:timeCycle></bpmn:timerEventDefinition></bpmn:startEvent>
+
+    <bpmn:serviceTask id="requeueDue" name="Requeue due" jive:kind="code" jive:export="requeueDue"><bpmn:incoming>toRequeueDue</bpmn:incoming><bpmn:outgoing>toChecked</bpmn:outgoing></bpmn:serviceTask>
 
     <bpmn:task id="calibrate" name="Calibrate judge" jive:kind="agent" jive:export="calibrate"><bpmn:incoming>toCalibrateFirst</bpmn:incoming><bpmn:incoming>toCalibrateAgain</bpmn:incoming><bpmn:outgoing>fromCalibrate</bpmn:outgoing></bpmn:task>
     <bpmn:exclusiveGateway id="calibrateEnds" name="judge calibrated?" jive:ends="calibrate"><bpmn:incoming>fromCalibrate</bpmn:incoming><bpmn:outgoing>calibrateUsable</bpmn:outgoing><bpmn:outgoing>calibrateNotUsable</bpmn:outgoing><bpmn:outgoing>calibrateWaits</bpmn:outgoing><bpmn:outgoing>calibrateFails</bpmn:outgoing></bpmn:exclusiveGateway>
@@ -40,6 +44,10 @@
     <bpmn:endEvent id="endWaiting" name="waiting on a service" jive:end="waitingOnService"><bpmn:incoming>calibrateWaits</bpmn:incoming><bpmn:incoming>classifyWaits</bpmn:incoming><bpmn:incoming>draftWaits</bpmn:incoming><bpmn:incoming>chooseWaits</bpmn:incoming><bpmn:incoming>abWaits</bpmn:incoming><bpmn:incoming>judgeWaits</bpmn:incoming><bpmn:incoming>installWaits</bpmn:incoming></bpmn:endEvent>
     <bpmn:endEvent id="endFailed" name="failed" jive:end="failed"><bpmn:incoming>calibrateFails</bpmn:incoming><bpmn:incoming>classifyFails</bpmn:incoming><bpmn:incoming>draftFails</bpmn:incoming><bpmn:incoming>chooseFails</bpmn:incoming><bpmn:incoming>abFails</bpmn:incoming><bpmn:incoming>judgeFails</bpmn:incoming><bpmn:incoming>installFails</bpmn:incoming></bpmn:endEvent>
 
+    <bpmn:endEvent id="endChecked" name="checked" jive:end="checked"><bpmn:incoming>toChecked</bpmn:incoming></bpmn:endEvent>
+
+    <bpmn:sequenceFlow id="toRequeueDue" sourceRef="everyFiveMinutes" targetRef="requeueDue" />
+    <bpmn:sequenceFlow id="toChecked" sourceRef="requeueDue" targetRef="endChecked" />
     <bpmn:sequenceFlow id="toCalibrateFirst" sourceRef="itemArrives" targetRef="calibrate" />
     <bpmn:sequenceFlow id="toCalibrateAgain" sourceRef="rerun" targetRef="calibrate" />
     <bpmn:sequenceFlow id="fromCalibrate" sourceRef="calibrate" targetRef="calibrateEnds" />
