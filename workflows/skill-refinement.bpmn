@@ -7,10 +7,11 @@
   <bpmn:message id="feedbackItem" name="feedback item" />
   <bpmn:signal id="rerunSignal" name="run again" />
   <bpmn:process id="skillRefinement" name="Skill refinement" isExecutable="true" jive:export="skillRefinement" jive:module="./src/skill-refinement.ts">
-    <bpmn:documentation>One feedback item becomes a tested change to the synced skills. Every 5 minutes, Requeue due sends parked items back when their reason to wait is gone: a Claude or Jev reset passed, or what they ran on changed.</bpmn:documentation>
+    <bpmn:documentation>One feedback item becomes a tested change to the synced skills. Every 5 minutes, Requeue due sends parked items back when their reason to wait is gone: a Claude or Jev reset passed, or what they ran on changed. Once a week, a consolidation run reviews all synced skills together and installs its edits only if the total word count goes down and every existing eval case still passes.</bpmn:documentation>
     <bpmn:startEvent id="itemArrives" name="a feedback item arrives" jive:kind="task" jive:schema="refinementTask"><bpmn:outgoing>toCalibrateFirst</bpmn:outgoing><bpmn:messageEventDefinition messageRef="feedbackItem" /></bpmn:startEvent>
     <bpmn:startEvent id="rerun" name="run again" jive:kind="request"><bpmn:outgoing>toCalibrateAgain</bpmn:outgoing><bpmn:signalEventDefinition signalRef="rerunSignal" /></bpmn:startEvent>
     <bpmn:startEvent id="everyFiveMinutes" name="every 5 minutes" jive:kind="timer" jive:turn="requeueTurn"><bpmn:outgoing>toRequeueDue</bpmn:outgoing><bpmn:timerEventDefinition><bpmn:timeCycle xsi:type="bpmn:tFormalExpression">R/PT5M</bpmn:timeCycle></bpmn:timerEventDefinition></bpmn:startEvent>
+    <bpmn:startEvent id="everyWeek" name="every week" jive:kind="timer" jive:turn="consolidationTurn"><bpmn:outgoing>toReviewSkills</bpmn:outgoing><bpmn:timerEventDefinition><bpmn:timeCycle xsi:type="bpmn:tFormalExpression">R/P1W</bpmn:timeCycle></bpmn:timerEventDefinition></bpmn:startEvent>
 
     <bpmn:serviceTask id="requeueDue" name="Requeue due" jive:kind="code" jive:export="requeueDue"><bpmn:incoming>toRequeueDue</bpmn:incoming><bpmn:outgoing>toChecked</bpmn:outgoing></bpmn:serviceTask>
 
@@ -33,7 +34,20 @@
     <bpmn:task id="judge" name="Judge" jive:kind="agent" jive:export="judge"><bpmn:incoming>abDone</bpmn:incoming><bpmn:outgoing>fromJudge</bpmn:outgoing></bpmn:task>
     <bpmn:exclusiveGateway id="judgeEnds" name="a candidate wins?" jive:ends="judge"><bpmn:incoming>fromJudge</bpmn:incoming><bpmn:outgoing>judgeWinner</bpmn:outgoing><bpmn:outgoing>judgeDraftAgain</bpmn:outgoing><bpmn:outgoing>judgeNone</bpmn:outgoing><bpmn:outgoing>judgeWaits</bpmn:outgoing><bpmn:outgoing>judgeFails</bpmn:outgoing></bpmn:exclusiveGateway>
 
-    <bpmn:serviceTask id="install" name="Install" jive:kind="code" jive:export="install"><bpmn:incoming>judgeWinner</bpmn:incoming><bpmn:outgoing>fromInstall</bpmn:outgoing></bpmn:serviceTask>
+    <bpmn:task id="reviewSkills" name="Review skills" jive:kind="agent" jive:export="reviewSkills"><bpmn:incoming>toReviewSkills</bpmn:incoming><bpmn:outgoing>fromReviewSkills</bpmn:outgoing></bpmn:task>
+    <bpmn:exclusiveGateway id="reviewSkillsEnds" name="anything to consolidate?" jive:ends="reviewSkills"><bpmn:incoming>fromReviewSkills</bpmn:incoming><bpmn:outgoing>reviewFindings</bpmn:outgoing><bpmn:outgoing>reviewNothing</bpmn:outgoing><bpmn:outgoing>reviewWaits</bpmn:outgoing><bpmn:outgoing>reviewFails</bpmn:outgoing></bpmn:exclusiveGateway>
+
+    <bpmn:task id="draftConsolidation" name="Draft consolidation" jive:kind="agent" jive:export="draftConsolidation"><bpmn:incoming>reviewFindings</bpmn:incoming><bpmn:outgoing>fromDraftConsolidation</bpmn:outgoing></bpmn:task>
+    <bpmn:exclusiveGateway id="draftConsolidationEnds" name="consolidation drafted?" jive:ends="draftConsolidation"><bpmn:incoming>fromDraftConsolidation</bpmn:incoming><bpmn:outgoing>consolidationDrafted</bpmn:outgoing><bpmn:outgoing>consolidationDraftWaits</bpmn:outgoing><bpmn:outgoing>consolidationDraftFails</bpmn:outgoing></bpmn:exclusiveGateway>
+
+    <bpmn:task id="runEvalCases" name="Run eval cases" jive:kind="agent" jive:export="runEvalCases"><bpmn:incoming>consolidationDrafted</bpmn:incoming><bpmn:outgoing>fromRunEvalCases</bpmn:outgoing></bpmn:task>
+    <bpmn:exclusiveGateway id="runEvalCasesEnds" name="cases ran?" jive:ends="runEvalCases"><bpmn:incoming>fromRunEvalCases</bpmn:incoming><bpmn:outgoing>casesRan</bpmn:outgoing><bpmn:outgoing>casesWait</bpmn:outgoing><bpmn:outgoing>casesFail</bpmn:outgoing></bpmn:exclusiveGateway>
+
+    <bpmn:serviceTask id="checkConsolidation" name="Check consolidation" jive:kind="code" jive:export="checkConsolidation"><bpmn:incoming>casesRan</bpmn:incoming><bpmn:outgoing>fromCheckConsolidation</bpmn:outgoing></bpmn:serviceTask>
+    <bpmn:exclusiveGateway id="checkConsolidationEnds" name="fewer words and every case passes?" jive:ends="checkConsolidation"><bpmn:incoming>fromCheckConsolidation</bpmn:incoming><bpmn:outgoing>consolidationPasses</bpmn:outgoing><bpmn:outgoing>consolidationRejected</bpmn:outgoing><bpmn:outgoing>checkConsolidationFails</bpmn:outgoing></bpmn:exclusiveGateway>
+
+    <bpmn:exclusiveGateway id="installJoin"><bpmn:incoming>judgeWinner</bpmn:incoming><bpmn:incoming>consolidationPasses</bpmn:incoming><bpmn:outgoing>toInstall</bpmn:outgoing></bpmn:exclusiveGateway>
+    <bpmn:serviceTask id="install" name="Install" jive:kind="code" jive:export="install"><bpmn:incoming>toInstall</bpmn:incoming><bpmn:outgoing>fromInstall</bpmn:outgoing></bpmn:serviceTask>
     <bpmn:exclusiveGateway id="installEnds" name="installed?" jive:ends="install"><bpmn:incoming>fromInstall</bpmn:incoming><bpmn:outgoing>installDone</bpmn:outgoing><bpmn:outgoing>installGone</bpmn:outgoing><bpmn:outgoing>installWaits</bpmn:outgoing><bpmn:outgoing>installFails</bpmn:outgoing></bpmn:exclusiveGateway>
 
     <bpmn:endEvent id="endInstalled" name="installed" jive:end="installed"><bpmn:incoming>installDone</bpmn:incoming></bpmn:endEvent>
@@ -41,10 +55,12 @@
     <bpmn:endEvent id="endNoCandidate" name="no candidate applies" jive:end="noCandidate"><bpmn:incoming>draftNone</bpmn:incoming></bpmn:endEvent>
     <bpmn:endEvent id="endNoLongerApplies" name="the winner no longer applies" jive:end="noLongerApplies"><bpmn:incoming>installGone</bpmn:incoming></bpmn:endEvent>
     <bpmn:endEvent id="endNotCalibrated" name="judge not calibrated" jive:end="judgeNotCalibrated"><bpmn:incoming>calibrateNotUsable</bpmn:incoming></bpmn:endEvent>
-    <bpmn:endEvent id="endWaiting" name="waiting on a service" jive:end="waitingOnService"><bpmn:incoming>calibrateWaits</bpmn:incoming><bpmn:incoming>classifyWaits</bpmn:incoming><bpmn:incoming>draftWaits</bpmn:incoming><bpmn:incoming>chooseWaits</bpmn:incoming><bpmn:incoming>abWaits</bpmn:incoming><bpmn:incoming>judgeWaits</bpmn:incoming><bpmn:incoming>installWaits</bpmn:incoming></bpmn:endEvent>
-    <bpmn:endEvent id="endFailed" name="failed" jive:end="failed"><bpmn:incoming>calibrateFails</bpmn:incoming><bpmn:incoming>classifyFails</bpmn:incoming><bpmn:incoming>draftFails</bpmn:incoming><bpmn:incoming>chooseFails</bpmn:incoming><bpmn:incoming>abFails</bpmn:incoming><bpmn:incoming>judgeFails</bpmn:incoming><bpmn:incoming>installFails</bpmn:incoming></bpmn:endEvent>
+    <bpmn:endEvent id="endWaiting" name="waiting on a service" jive:end="waitingOnService"><bpmn:incoming>calibrateWaits</bpmn:incoming><bpmn:incoming>classifyWaits</bpmn:incoming><bpmn:incoming>draftWaits</bpmn:incoming><bpmn:incoming>chooseWaits</bpmn:incoming><bpmn:incoming>abWaits</bpmn:incoming><bpmn:incoming>judgeWaits</bpmn:incoming><bpmn:incoming>installWaits</bpmn:incoming><bpmn:incoming>reviewWaits</bpmn:incoming><bpmn:incoming>consolidationDraftWaits</bpmn:incoming><bpmn:incoming>casesWait</bpmn:incoming></bpmn:endEvent>
+    <bpmn:endEvent id="endFailed" name="failed" jive:end="failed"><bpmn:incoming>calibrateFails</bpmn:incoming><bpmn:incoming>classifyFails</bpmn:incoming><bpmn:incoming>draftFails</bpmn:incoming><bpmn:incoming>chooseFails</bpmn:incoming><bpmn:incoming>abFails</bpmn:incoming><bpmn:incoming>judgeFails</bpmn:incoming><bpmn:incoming>installFails</bpmn:incoming><bpmn:incoming>reviewFails</bpmn:incoming><bpmn:incoming>consolidationDraftFails</bpmn:incoming><bpmn:incoming>casesFail</bpmn:incoming><bpmn:incoming>checkConsolidationFails</bpmn:incoming></bpmn:endEvent>
 
     <bpmn:endEvent id="endChecked" name="checked" jive:end="checked"><bpmn:incoming>toChecked</bpmn:incoming></bpmn:endEvent>
+    <bpmn:endEvent id="endNothingToConsolidate" name="nothing to consolidate" jive:end="nothingToConsolidate"><bpmn:incoming>reviewNothing</bpmn:incoming></bpmn:endEvent>
+    <bpmn:endEvent id="endNotConsolidated" name="not consolidated" jive:end="notConsolidated"><bpmn:incoming>consolidationRejected</bpmn:incoming></bpmn:endEvent>
 
     <bpmn:sequenceFlow id="toRequeueDue" sourceRef="everyFiveMinutes" targetRef="requeueDue" />
     <bpmn:sequenceFlow id="toChecked" sourceRef="requeueDue" targetRef="endChecked" />
@@ -75,7 +91,8 @@
     <bpmn:sequenceFlow id="abWaits" name="waitingOnService" sourceRef="abEnds" targetRef="endWaiting" />
     <bpmn:sequenceFlow id="abFails" name="failed" sourceRef="abEnds" targetRef="endFailed" />
     <bpmn:sequenceFlow id="fromJudge" sourceRef="judge" targetRef="judgeEnds" />
-    <bpmn:sequenceFlow id="judgeWinner" name="winner" sourceRef="judgeEnds" targetRef="install" />
+    <bpmn:sequenceFlow id="judgeWinner" name="winner" sourceRef="judgeEnds" targetRef="installJoin" />
+    <bpmn:sequenceFlow id="toInstall" sourceRef="installJoin" targetRef="install" />
     <bpmn:sequenceFlow id="judgeDraftAgain" name="draftAgain" sourceRef="judgeEnds" targetRef="draftAgainJoin" />
     <bpmn:sequenceFlow id="judgeNone" name="noWinner" sourceRef="judgeEnds" targetRef="endNoWinner" />
     <bpmn:sequenceFlow id="judgeWaits" name="waitingOnService" sourceRef="judgeEnds" targetRef="endWaiting" />
@@ -85,5 +102,24 @@
     <bpmn:sequenceFlow id="installGone" name="noLongerApplies" sourceRef="installEnds" targetRef="endNoLongerApplies" />
     <bpmn:sequenceFlow id="installWaits" name="waitingOnService" sourceRef="installEnds" targetRef="endWaiting" />
     <bpmn:sequenceFlow id="installFails" name="failed" sourceRef="installEnds" targetRef="endFailed" />
+
+    <bpmn:sequenceFlow id="toReviewSkills" sourceRef="everyWeek" targetRef="reviewSkills" />
+    <bpmn:sequenceFlow id="fromReviewSkills" sourceRef="reviewSkills" targetRef="reviewSkillsEnds" />
+    <bpmn:sequenceFlow id="reviewFindings" name="findings" sourceRef="reviewSkillsEnds" targetRef="draftConsolidation" />
+    <bpmn:sequenceFlow id="reviewNothing" name="nothingFound" sourceRef="reviewSkillsEnds" targetRef="endNothingToConsolidate" />
+    <bpmn:sequenceFlow id="reviewWaits" name="waitingOnService" sourceRef="reviewSkillsEnds" targetRef="endWaiting" />
+    <bpmn:sequenceFlow id="reviewFails" name="failed" sourceRef="reviewSkillsEnds" targetRef="endFailed" />
+    <bpmn:sequenceFlow id="fromDraftConsolidation" sourceRef="draftConsolidation" targetRef="draftConsolidationEnds" />
+    <bpmn:sequenceFlow id="consolidationDrafted" name="drafted" sourceRef="draftConsolidationEnds" targetRef="runEvalCases" />
+    <bpmn:sequenceFlow id="consolidationDraftWaits" name="waitingOnService" sourceRef="draftConsolidationEnds" targetRef="endWaiting" />
+    <bpmn:sequenceFlow id="consolidationDraftFails" name="failed" sourceRef="draftConsolidationEnds" targetRef="endFailed" />
+    <bpmn:sequenceFlow id="fromRunEvalCases" sourceRef="runEvalCases" targetRef="runEvalCasesEnds" />
+    <bpmn:sequenceFlow id="casesRan" name="ran" sourceRef="runEvalCasesEnds" targetRef="checkConsolidation" />
+    <bpmn:sequenceFlow id="casesWait" name="waitingOnService" sourceRef="runEvalCasesEnds" targetRef="endWaiting" />
+    <bpmn:sequenceFlow id="casesFail" name="failed" sourceRef="runEvalCasesEnds" targetRef="endFailed" />
+    <bpmn:sequenceFlow id="fromCheckConsolidation" sourceRef="checkConsolidation" targetRef="checkConsolidationEnds" />
+    <bpmn:sequenceFlow id="consolidationPasses" name="passes" sourceRef="checkConsolidationEnds" targetRef="installJoin" />
+    <bpmn:sequenceFlow id="consolidationRejected" name="rejected" sourceRef="checkConsolidationEnds" targetRef="endNotConsolidated" />
+    <bpmn:sequenceFlow id="checkConsolidationFails" name="failed" sourceRef="checkConsolidationEnds" targetRef="endFailed" />
   </bpmn:process>
 </bpmn:definitions>

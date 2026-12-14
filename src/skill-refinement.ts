@@ -8,6 +8,6 @@ import { refinementTask } from "./task"
  */
 export const skillRefinement = {
   task: refinementTask,
-  endStates: ["installed", "noWinner", "noCandidate", "noLongerApplies", "judgeNotCalibrated", "waitingOnService", "failed", "checked"],
+  endStates: ["installed", "noWinner", "noCandidate", "noLongerApplies", "judgeNotCalibrated", "waitingOnService", "failed", "checked", "nothingToConsolidate", "notConsolidated"],
   budgets: { agents: 0, cpu: 1 },
 } as const

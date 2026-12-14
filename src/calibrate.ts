@@ -1,3 +1,4 @@
+import { Writer } from "./writer/interface"
 import { AgentRunner, FileStore } from "./platform"
 import { Effect, Option, Schema } from "effect"
 import { actionJudgePrompt, actionPasses, ActionVerdict, casesOf, type EvalCase, judgeOf, judgeQuestions, judgeState, verdictOf } from "./evals/cases"
@@ -73,7 +74,7 @@ const calibrateNow = function* (spend: JevSpend) {
 
 export const calibrate = step.agent({
   endStates: ["usable", "notUsable", "waitingOnService", "failed"],
-  access: { services: [AgentRunner, Jev, SkillFiles, FileStore, RefinementMachine] },
+  access: { services: [AgentRunner, Jev, Writer, SkillFiles, FileStore, RefinementMachine] },
   retries: RETRIES,
   run: function* (task) {
     return yield* guarded(function* () {

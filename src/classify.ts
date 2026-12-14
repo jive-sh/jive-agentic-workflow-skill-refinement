@@ -1,3 +1,4 @@
+import { Writer } from "./writer/interface"
 import { FileStore } from "./platform"
 import { Jev } from "./jev/interface"
 import { RefinementMachine, readText } from "./env"
@@ -29,7 +30,7 @@ export const placeBySkill = (input: { readonly probabilities: Readonly<Record<st
 /** Classify: Jev names the skill section the item is about, and whether it is new, a repeat or a correction. A section that points to another skill's section for the rule is asked again among those. */
 export const classify = step.code({
   endStates: ["classified", "waitingOnService", "failed"],
-  access: { services: [Jev, SkillFiles, FileStore, RefinementMachine] },
+  access: { services: [Jev, Writer, SkillFiles, FileStore, RefinementMachine] },
   retries: RETRIES,
   run: function* (task) {
     return yield* guarded(function* () {

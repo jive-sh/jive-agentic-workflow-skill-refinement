@@ -6,6 +6,7 @@ import { longLivedSteps, managedWorkerTurn } from "./managed-worker"
 import { workflows } from "./generated/workflows"
 import { RefinementMachine } from "./env"
 import { Jev } from "./jev/interface"
+import { Writer } from "./writer/interface"
 import { AgentRunner } from "./platform"
 import { SkillFiles } from "./skills/skill-text"
 
@@ -28,6 +29,7 @@ test("a managed worker reads budgets and takes work through authenticated, origi
   }).pipe(
     Effect.provideService(RefinementMachine, {} as never),
     Effect.provideService(Jev, {} as never),
+    Effect.provideService(Writer, {} as never),
     Effect.provideService(AgentRunner, {} as never),
     Effect.provideService(SkillFiles, {} as never),
   )

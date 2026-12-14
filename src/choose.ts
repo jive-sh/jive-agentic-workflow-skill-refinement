@@ -1,3 +1,4 @@
+import { Writer } from "./writer/interface"
 import { FileStore } from "./platform"
 import { Effect, Option } from "effect"
 import { caseSummary, casesOf } from "./evals/cases"
@@ -15,7 +16,7 @@ import { shaOf, SkillFiles } from "./skills/skill-text"
  */
 export const choose = step.code({
   endStates: ["chosen", "waitingOnService", "failed"],
-  access: { services: [Jev, SkillFiles, FileStore, RefinementMachine] },
+  access: { services: [Jev, Writer, SkillFiles, FileStore, RefinementMachine] },
   retries: RETRIES,
   run: function* (task) {
     return yield* guarded(function* () {

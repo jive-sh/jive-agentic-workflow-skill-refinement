@@ -1,3 +1,4 @@
+import { Writer } from "./writer/interface"
 import { AgentRunner, FileStore } from "./platform"
 import { Effect } from "effect"
 import { type WrittenReply } from "./ab"
@@ -57,7 +58,7 @@ export const rank = (judged: ReadonlyArray<{ readonly caseId: string; readonly v
  */
 export const judge = step.agent({
   endStates: ["winner", "draftAgain", "noWinner", "waitingOnService", "failed"],
-  access: { services: [AgentRunner, Jev, FileStore, RefinementMachine] },
+  access: { services: [AgentRunner, Jev, Writer, FileStore, RefinementMachine] },
   retries: RETRIES,
   run: function* (task) {
     return yield* guarded(function* () {

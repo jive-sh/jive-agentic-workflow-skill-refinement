@@ -1,3 +1,4 @@
+import { Writer } from "./writer/interface"
 import { AgentRunner, FileStore } from "./platform"
 import { Effect } from "effect"
 import { checkCandidate } from "./check-candidate"
@@ -17,7 +18,7 @@ const earlierNotes = (notes: ReadonlyArray<{ readonly note: string }>): string =
  */
 export const draft = step.agent({
   endStates: ["drafted", "draftAgain", "noneApplied", "waitingOnService", "failed"],
-  access: { services: [AgentRunner, Jev, SkillFiles, FileStore, RefinementMachine] },
+  access: { services: [AgentRunner, Jev, Writer, SkillFiles, FileStore, RefinementMachine] },
   retries: RETRIES,
   run: function* (task) {
     return yield* guarded(function* () {

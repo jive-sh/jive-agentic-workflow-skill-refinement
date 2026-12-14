@@ -1,3 +1,4 @@
+import { Writer } from "./writer/interface"
 import { FileStore } from "./platform"
 import { Effect, Result } from "effect"
 import { checkCandidate } from "./check-candidate"
@@ -67,7 +68,7 @@ export const refusalOf = (input: {
  */
 export const install = step.code({
   endStates: ["installed", "noLongerApplies", "waitingOnService", "failed"],
-  access: { services: [Jev, SkillFiles, FileStore, RefinementMachine] },
+  access: { services: [Jev, Writer, SkillFiles, FileStore, RefinementMachine] },
   retries: RETRIES,
   run: function* (task) {
     return yield* guarded(function* () {
