@@ -1,17 +1,13 @@
-import { Workflow } from "@jive-sh/workflow-platform"
+import { OutsideServiceUnavailable, Workflow } from "@jive-sh/workflow-platform"
 import { AgentRunner } from "./platform"
-import { Effect, Result, Schema } from "effect"
-import { OutsideServiceUnavailable } from "./outside"
+import { Effect, Option, Result, Schema } from "effect"
 import { outsideFailureOf, RefinementMachine } from "./env"
 import { Jev, type JevAnswers, type JevQuestion } from "./jev/interface"
-import { retryAtOf } from "./retry"
+import { resetAfter } from "./retry"
 import { type RefinementFields, refinementTask } from "./task"
 
 /** The steps' builder: it types each step's run by the services its `access` lists. */
 export const step = Workflow.stepsOf(refinementTask)
-
-/** The end states a step may have beside its own: it waits on an outside service, or gave up. */
-export const STOPS = ["waitingOnService", "failed"] as const
 
 /** How a run that keeps failing for a reason of its own is tried again before it parks at `failed`. */
 export const RETRIES = { limit: 2, delayMs: 60_000, giveUp: "failed" as const }
@@ -19,8 +15,10 @@ export const RETRIES = { limit: 2, delayMs: 60_000, giveUp: "failed" as const }
 export const errorText = (e: unknown): string => (typeof e === "string" ? e : e instanceof Error ? e.message : JSON.stringify(e))
 
 /**
- * A step's run: a failure of an outside service ends the step `waitingOnService`, with when it runs again; any other
- * failure fails the run, which the platform tries again a few times (`RETRIES`).
+ * A step's run. A failure of an outside service, whichever layer wrapped it, fails the run with
+ * `OutsideServiceUnavailable` and the reset the service stated (`resetAfter`), unless it named its own time: the
+ * platform counts it as no try and keeps the item's place in its queue until then. Any other failure fails the run, which
+ * the platform tries again a few times (`RETRIES`).
  */
 export const guarded = function* <Eff extends Effect.Effect<any, any, any>, A>(body: () => Generator<Eff, A, any>) {
   const machine = yield* RefinementMachine
@@ -29,12 +27,10 @@ export const guarded = function* <Eff extends Effect.Effect<any, any, any>, A>(b
   if (Result.isSuccess(result)) return result.success
   const outside = outsideFailureOf(result.failure)
   if (outside === undefined) return yield* Effect.fail(errorText(result.failure))
-  const at = machine.now()
-  return {
-    endState: "waitingOnService" as const,
-    fields: { retryAt: retryAtOf({ message: `${outside.service}: ${outside.reason}`, at }) },
-    note: `${outside.service} could not do the work: ${outside.reason}`.slice(0, 600),
-  }
+  const statedReset = Option.map(Option.fromNullishOr(resetAfter({ message: outside.reason, at: machine.now() })), (seconds) => seconds * 1000)
+  return yield* Effect.fail(
+    new OutsideServiceUnavailable({ service: outside.service, reason: outside.reason, retryAt: Option.orElse(outside.retryAt, () => statedReset) }),
+  )
 }
 
 /** One generative call, with no tools: the organization's agent runner, whose spend the worker records. */
@@ -77,4 +73,3 @@ export const decodeModelJson = <S extends Schema.Top>(schema: S, text: string, w
   Effect.mapError(Schema.decodeUnknownEffect(Schema.fromJsonString(schema))(jsonIn(text)), (e) => `${what} was not the JSON asked for: ${errorText(e)}`)
 
 export type Task = { readonly fields: RefinementFields; readonly files: ReadonlyArray<{ readonly name: string; readonly ref: string }>; readonly notes: ReadonlyArray<{ readonly note: string }> }
-export { OutsideServiceUnavailable }

@@ -14,7 +14,7 @@ import { shaOf, SkillFiles } from "./skills/skill-text"
  * one item. Each case's section is kept per case text and skills version, so it is asked once on a machine.
  */
 export const choose = step.code({
-  endStates: ["chosen", "waitingOnService", "failed"],
+  endStates: ["chosen", "failed"],
   access: { services: [Jev, SkillFiles, FileStore, RefinementMachine] },
   retries: RETRIES,
   run: function* (task) {

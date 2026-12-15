@@ -1,10 +1,10 @@
-import { Effect, Layer, Option } from "effect"
+import { OutsideServiceUnavailable } from "@jive-sh/workflow-platform"
+import { Cause, Effect, Exit, Layer, Option } from "effect"
 import fs from "node:fs"
 import path from "node:path"
 import { type IRefinementMachine, RefinementMachine } from "../env"
 import { skillRefinement } from "../generated/skillRefinement"
 import { type IJev, Jev } from "../jev/interface"
-import { OutsideServiceUnavailable } from "../outside"
 import { AgentRunner, FileStore } from "../platform"
 import { folderCache } from "../managed-worker"
 import { SkillFiles, type SyncedSkills } from "../skills/skill-text"
@@ -97,7 +97,7 @@ export const fakeWrite = (calls: string[] = []): FakeWrite => (call) => {
 
 const START: RefinementFields = {
   item: "2026-11-17T00-00-00-reply-first", machine: "testbox", round: 1, inputs: null, classified: null, chosenCases: null, draft: null,
-  previousWhy: null, currentText: null, ranked: null, retryAt: null, installed: null, earlierTries: false,
+  previousWhy: null, currentText: null, ranked: null, installed: null, earlierTries: false,
 }
 
 /** Runs one item through the workflow until it ends, or until `until` has run. */
@@ -145,7 +145,10 @@ export const runItem = async (input: {
     Layer.succeed(AgentRunner, {
       *run(call: { readonly instructions?: string; readonly prompt: string }) {
         const output = input.write({ instructions: call.instructions ?? "", prompt: call.prompt })
-        if (output === "LIMITED") return yield* Effect.fail({ _tag: "AgentRunFailed", cause: new OutsideServiceUnavailable({ service: "claude", reason: "You've hit your weekly limit · resets Dec 2, 6am (UTC)" }) } as never)
+        if (output === "LIMITED") {
+          const limited = new OutsideServiceUnavailable({ service: "claude", reason: "You've hit your weekly limit · resets Dec 2, 6am (UTC)", retryAt: Option.none() })
+          return yield* Effect.fail({ _tag: "AgentRunFailed", cause: limited } as never)
+        }
         return { output, agent: "claude", transcript: { name: "t", ref: "t" }, stoppedAtTurnLimit: false, spend: { fresh: 3, cacheWrite: 0, cacheRead: 10, output: 5, requests: 1, costUsd: 0.01 } }
       },
     } as never),
@@ -170,14 +173,17 @@ export const runItem = async (input: {
     trace.push(at)
     input.before?.(at, store, files)
     const step = (skillRefinement.runnableSteps as Record<string, { readonly run: (task: any) => Generator<any, any, any> }>)[at]!
-    const outcome = await Effect.runPromise(Effect.provide(
+    const exit = await Effect.runPromiseExit(Effect.provide(
       Effect.gen(() => step.run({ taskId: "t1", fields, files: [...files], notes: notes.map((note) => ({ note })), lastFingerprint: Option.none() })),
       services,
     ) as Effect.Effect<{ readonly endState: string; readonly fields?: Partial<RefinementFields>; readonly files?: ReadonlyArray<{ readonly name: string; readonly bytes: Uint8Array }>; readonly note?: string }, unknown>)
+    // A failed run stops here with what it failed with, as the worker reports it to the platform.
+    if (Exit.isFailure(exit)) return { at, end: null, outcome: null, failure: Option.getOrUndefined(Cause.findErrorOption(exit.cause)), fields, files, trace, notes, store }
+    const outcome = exit.value
     fields = { ...fields, ...outcome.fields }
     for (const file of outcome.files ?? []) put(file.name, new TextDecoder().decode(file.bytes))
     if (outcome.note !== undefined) notes.push(outcome.note)
-    const done = (end: string | null) => ({ at, end, outcome: outcome.endState, fields, files, trace, notes, store })
+    const done = (end: string | null) => ({ at, end, outcome: outcome.endState, failure: undefined, fields, files, trace, notes, store })
     if (input.until === at) return done(null)
     const line = skillRefinement.graph.lines.find((l) => "step" in l.from && l.from.step === at && l.from.endState === outcome.endState)
     if (line === undefined) throw new Error(`no line leaves ${at} at ${outcome.endState}`)

@@ -66,7 +66,7 @@ export const refusalOf = (input: {
  * gate and the winner recomputed from the verdicts.
  */
 export const install = step.code({
-  endStates: ["installed", "noLongerApplies", "waitingOnService", "failed"],
+  endStates: ["installed", "noLongerApplies", "failed"],
   access: { services: [Jev, SkillFiles, FileStore, RefinementMachine] },
   retries: RETRIES,
   run: function* (task) {

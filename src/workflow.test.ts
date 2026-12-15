@@ -1,5 +1,7 @@
 /** One feedback item through the whole workflow, on fakes of the services its steps declare. */
 import { afterAll, expect, test } from "bun:test"
+import { OutsideServiceUnavailable } from "@jive-sh/workflow-platform"
+import { Option } from "effect"
 import fs from "node:fs"
 import path from "node:path"
 import { BETTER, draftText, fakeJev, fakeWrite, RULE, runItem, setUp } from "./testing/harness"
@@ -92,7 +94,7 @@ test("a candidate that deletes a rule no synced skill states after it is never t
   expect(fs.readFileSync(skillFile, "utf8")).toBe(before)
 })
 
-test("an item that hit Claude's weekly limit waits at the reset the limit states, and keeps what it has", async () => {
+test("a step Claude's weekly limit stopped fails as an outside failure with the reset the limit states, and the item keeps what it has", async () => {
   const { skillsRoot } = setUp(root, "limited")
   let limited = true
   const done = await runItem({
@@ -106,9 +108,11 @@ test("an item that hit Claude's weekly limit waits at the reset the limit states
       return fakeWrite()(call)
     },
   })
-  expect(done.end).toBe("waitingOnService")
   expect(done.at).toBe("draft")
-  expect(done.fields.retryAt).toBe(Date.parse("2026-12-02T06:00:00Z") / 1000)
+  const failure = done.failure
+  if (!(failure instanceof OutsideServiceUnavailable)) throw new Error(`the run failed with ${String(failure)}, not an outside failure`)
+  expect(failure.service).toBe("claude")
+  expect(Option.getOrNull(failure.retryAt)).toBe(Date.parse("2026-12-02T06:00:00Z"))
   expect(done.fields.classified).not.toBeNull()
 })
 
@@ -157,7 +161,7 @@ test("an item's draft or verdict file that isn't the one its steps recorded inst
   for (const tampered of ["draft.json", "judged.json"]) {
     const { skillsRoot, skillFile } = setUp(root, `tampered-${tampered}`)
     const before = fs.readFileSync(skillFile, "utf8")
-    const run = runItem({
+    const done = await runItem({
       skillsRoot, write: fakeWrite(),
       before: (step, store, files) => {
         if (step !== "install") return
@@ -165,7 +169,8 @@ test("an item's draft or verdict file that isn't the one its steps recorded inst
         store.set(file.ref, JSON.stringify({ ...JSON.parse(store.get(file.ref)!), note: "changed after it was recorded" }))
       },
     })
-    await expect(run).rejects.toThrow("isn't the one")
+    expect(done.at).toBe("install")
+    expect(String(done.failure)).toContain("isn't the one")
     expect(fs.readFileSync(skillFile, "utf8")).toBe(before)
   }
 })

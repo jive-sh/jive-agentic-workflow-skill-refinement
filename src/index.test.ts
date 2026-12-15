@@ -4,9 +4,9 @@ import { Schema } from "effect";
 import { calibrate, classify, draft, choose, ab, judge, install, requeueDue, refinementTask, skillRefinement } from "./index";
 import { skillRefinement as compiled } from "./generated/skillRefinement";
 
-test("every step ends where the diagram expects, and waits on a service or fails rather than losing the item", () => {
+test("every step gives up at failed after its own failures, and has no end of its own for an outside service's", () => {
   for (const s of [calibrate, classify, draft, choose, ab, judge, install]) {
-    expect(s.endStates).toContain("waitingOnService");
+    expect(s.endStates).not.toContain("waitingOnService");
     expect(s.endStates).toContain("failed");
     expect(s.retries?.giveUp).toBe("failed");
   }

@@ -12,20 +12,9 @@ export const machineInputsOf = (input: { readonly machine: { readonly jevModel: 
 /** An item's inputs: its own text and everything beyond it. */
 export const inputsOf = (itemText: string, machineInputs: string): string => shaOf(`${itemText}\n${machineInputs}`)
 
-/**
- * Why a parked item runs again, if it does: its retry time passed, or what it ran on changed (its text, a skill, Draft, the
- * judge or a model). An item waiting on an outside service waits for its time alone. Pure.
- */
-export const rerunOf = (input: {
-  readonly now: number
-  readonly waitsOnService: boolean
-  readonly retryAt: number | null
-  readonly inputs: string | null
-  readonly currentInputs: string
-}): string | undefined => {
-  if (input.waitsOnService) return input.retryAt !== null && input.retryAt <= input.now ? `its retry time ${new Date(input.retryAt * 1000).toISOString()} passed` : undefined
-  return input.inputs !== null && input.inputs !== input.currentInputs ? "what it ran on changed: its text, a skill, Draft, the judge or a model" : undefined
-}
+/** Why a parked item runs again, if it does: what it ran on changed (its text, a skill, Draft, the judge or a model). Pure. */
+export const rerunOf = (input: { readonly inputs: string | null; readonly currentInputs: string }): string | undefined =>
+  input.inputs !== null && input.inputs !== input.currentInputs ? "what it ran on changed: its text, a skill, Draft, the judge or a model" : undefined
 
 /**
  * The fields of the task each turn of the 5-minute timer starts (`jive:turn` in the diagram): a turn carries no feedback
@@ -34,12 +23,20 @@ export const rerunOf = (input: {
 export const requeueTurn = { item: "", machine: "" }
 
 /** The ends a parked item can be sent back from, and the event it is sent back through. */
-const PARKED = ["noWinner", "noCandidate", "noLongerApplies", "judgeNotCalibrated", "waitingOnService", "failed"] as const
+const PARKED = ["noWinner", "noCandidate", "noLongerApplies", "judgeNotCalibrated", "failed"] as const
+
+/**
+ * Where items an outside service stopped waited until 0.5.0, when such a run became a failed run the platform counts as no
+ * try and the item kept its place in the queue. Items still there are sent back as they are found; this goes once the
+ * live workflow holds none.
+ */
+const RETIRED_WAITING_ON_SERVICE = "waitingOnService"
 
 /**
  * The step the workflow's 5-minute timer starts, on a turn task that carries no item of its own. It sends back each
- * parked item whose reason to wait is gone (`rerunOf`). It acts only while this machine's skills are up to
- * date with the synced list, so a copy that hasn't pulled an edit yet never counts it as a changed input.
+ * parked item whose reason to wait is gone (`rerunOf`), and each item still at the retired `waitingOnService` end. It
+ * acts only while this machine's skills are up to date with the synced list, so a copy that hasn't pulled an edit yet
+ * never counts it as a changed input.
  */
 export const requeueDue = step.code({
   endStates: ["checked"],
@@ -49,26 +46,22 @@ export const requeueDue = step.code({
     const tasks = yield* Tasks
     const files = yield* SkillFiles
     if (!(yield* files.syncedUp())) return { endState: "checked" as const, note: "this machine's skills aren't up to date with the synced list; nothing is compared" }
-    const now = machine.now()
     const machineInputs = machineInputsOf({ machine, skillsSha: yield* files.textSha() })
     const others: Array<{ readonly workflow: string; readonly taskId: string; readonly note: string; readonly requeue: { readonly event: string } }> = []
     const seen: Array<string> = []
+    const sendBack = (taskId: string, why: string) => {
+      seen.push(taskId)
+      others.push({ workflow: "skillRefinement", taskId, note: `sent back to be run again: ${why}`, requeue: { event: "request" } })
+    }
     for (const end of PARKED) {
       for (const parked of yield* tasks.find({ workflow: "skillRefinement", at: { end }, limit: 200 })) {
-        const fields = parked.fields as { readonly retryAt?: number | null; readonly inputs?: string | null }
-        // An item waiting only on an outside service needs no file read; the rest compare their own text.
-        const itemText = end === "waitingOnService" ? "" : yield* readText(parked.files, "item.md")
-        const why = rerunOf({
-          now,
-          waitsOnService: end === "waitingOnService",
-          retryAt: fields.retryAt ?? null,
-          inputs: fields.inputs ?? null,
-          currentInputs: inputsOf(itemText, machineInputs),
-        })
-        if (why === undefined) continue
-        seen.push(parked.taskId)
-        others.push({ workflow: "skillRefinement", taskId: parked.taskId, note: `sent back to be run again: ${why}`, requeue: { event: "request" } })
+        const fields = parked.fields as { readonly inputs?: string | null }
+        const why = rerunOf({ inputs: fields.inputs ?? null, currentInputs: inputsOf(yield* readText(parked.files, "item.md"), machineInputs) })
+        if (why !== undefined) sendBack(parked.taskId, why)
       }
+    }
+    for (const parked of yield* tasks.find({ workflow: "skillRefinement", at: { end: RETIRED_WAITING_ON_SERVICE }, limit: 200 })) {
+      sendBack(parked.taskId, `it waited at ${RETIRED_WAITING_ON_SERVICE}, which 0.5.0 retired`)
     }
     return { endState: "checked" as const, others, note: `${seen.length} parked items sent back` }
   },

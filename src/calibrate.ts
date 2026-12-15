@@ -72,7 +72,7 @@ const calibrateNow = function* (spend: JevSpend) {
 }
 
 export const calibrate = step.agent({
-  endStates: ["usable", "notUsable", "waitingOnService", "failed"],
+  endStates: ["usable", "notUsable", "failed"],
   access: { services: [AgentRunner, Jev, SkillFiles, FileStore, RefinementMachine] },
   retries: RETRIES,
   run: function* (task) {
@@ -86,7 +86,7 @@ export const calibrate = step.agent({
         endState: c.usable ? ("usable" as const) : ("notUsable" as const),
         fields: {
           round: 1, inputs: inputsOf(itemText, machineInputsOf({ machine, skillsSha: yield* (yield* SkillFiles).textSha() })), chosenCases: null, draft: null, previousWhy: null,
-          currentText: null, ranked: null, retryAt: null, classified: null,
+          currentText: null, ranked: null, classified: null,
         },
         note: [calibrationLine(c), spend.line].filter(Boolean).join("; "),
       }

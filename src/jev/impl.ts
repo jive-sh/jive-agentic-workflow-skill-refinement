@@ -1,5 +1,5 @@
-import { OutsideServiceUnavailable } from '../outside';
-import { Effect, Layer, pipe, Schema } from 'effect';
+import { OutsideServiceUnavailable } from '@jive-sh/workflow-platform';
+import { Effect, Layer, Option, pipe, Schema } from 'effect';
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from 'effect/http';
 import { Jev, JevError, type IJev, type JevAnswers, type JevQuestion } from './interface';
 
@@ -10,7 +10,7 @@ import { Jev, JevError, type IJev, type JevAnswers, type JevQuestion } from './i
 export const jevRefused = (input: { readonly status: number; readonly text: string }): JevError | OutsideServiceUnavailable => {
   const reason = `HTTP ${input.status}: ${input.text.slice(0, 600)}`;
   return input.status === 408 || input.status === 429 || input.status >= 500 || /unknown model/i.test(input.text)
-    ? new OutsideServiceUnavailable({ service: 'jev', reason })
+    ? new OutsideServiceUnavailable({ service: 'jev', reason, retryAt: Option.none() })
     : new JevError({ reason });
 };
 
@@ -48,7 +48,7 @@ class JevImpl implements IJev {
     );
     const failed = (reason: string) => new JevError({ reason });
     // Unreachable is an outside failure: no answer came.
-    const response = yield* Effect.mapError(this.client.execute(request), (e) => new OutsideServiceUnavailable({ service: 'jev', reason: e.message }));
+    const response = yield* Effect.mapError(this.client.execute(request), (e) => new OutsideServiceUnavailable({ service: 'jev', reason: e.message, retryAt: Option.none() }));
     if (response.status < 200 || response.status >= 300) {
       const text = yield* Effect.orElseSucceed(response.text, () => '');
       return yield* Effect.fail(jevRefused({ status: response.status, text }));

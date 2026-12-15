@@ -3,13 +3,21 @@
 The BPMN port of skill-sync's skill refinement workflow. A feedback item passes through Calibrate, Classify,
 Draft, Choose, A/B, Judge and Install. The same workflow, `skillRefinement`, has three triggers: a feedback item
 arriving, a request to run a parked item again, and a timer every five minutes whose one step, Requeue due, sends each
-parked item back through the request trigger once its inputs changed or the outside service it waited on can be
-retried, and ends its turn `checked`. A turn task carries no item: the timer names its fields with `jive:turn`
-(`requeueTurn`, an empty `item` and `machine`), so `refinementTask` still refuses a feedback task without its item or
-machine. Until 0.4.0 the timer was a second workflow, `skillRefinementRetries`; an organization upgrading to 0.4.0
-stops installing it. The diagram in `workflows/` binds to the step exports in `src/index.ts`, and its process's
-`bpmn:documentation` is the description the workflow page shows at its top. 0.4.0 needs `@jive-sh/workflow-platform`
-2.1.0, which takes a timer's turn fields and a workflow's description.
+parked item back through the request trigger once its inputs changed, and ends its turn `checked`. A turn task carries
+no item: the timer names its fields with `jive:turn` (`requeueTurn`, an empty `item` and `machine`), so
+`refinementTask` still refuses a feedback task without its item or machine. Until 0.4.0 the timer was a second
+workflow, `skillRefinementRetries`; an organization upgrading to 0.4.0 stops installing it. The diagram in
+`workflows/` binds to the step exports in `src/index.ts`, and its process's `bpmn:documentation` is the description
+the workflow page shows at its top.
+
+A step Claude or Jev could not do (a usage limit, Jev's billing error, an overload) fails with the platform's
+`OutsideServiceUnavailable`, carrying the reset time the service stated when its message names one. The platform counts
+that run as no try, keeps the item's place in its queue and runs it again at the reset, or after its own doubling wait
+when none was stated. A failure of the item's own still counts toward `RETRIES`. Until 0.5.0 such an item ended at
+`waitingOnService` with a `retryAt` field and Requeue due sent it back at the end of the queue; 0.5.0 removes both,
+and Requeue due sends back any item still parked there. 0.5.0 needs `@jive-sh/workflow-platform` 2.5.0, and the
+organization's worker `fail` function must accept the worker's `outside` field and pass it on to the platform.
+Otherwise the organization rejects the report, the run's lease runs out, and the platform fails it as a try.
 
 `bun run compile` checks the diagrams against the code and writes `src/generated/`. An organization lists the
 workflows' names from `jive-agentic-workflow-skill-refinement/workflow-names`, a module that imports nothing, in its

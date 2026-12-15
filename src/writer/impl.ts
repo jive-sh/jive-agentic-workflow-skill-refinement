@@ -1,12 +1,12 @@
-import { OutsideServiceUnavailable } from '../outside';
-import { Effect, Layer, Schema } from 'effect';
+import { OutsideServiceUnavailable } from '@jive-sh/workflow-platform';
+import { Effect, Layer, Option, Schema } from 'effect';
 import { Writer, WriterError, type IWriter, type Written } from './interface';
 
 /** Claude's own words where it could not do the work: "You've hit your weekly limit · resets 6am (UTC)", a 429, a 529. */
 const CLAUDE_UNAVAILABLE = /hit your .*limit|usage limit|rate limit|overloaded/i;
 /** Claude's failure `text`: an outside one where its words say it could not do the work, else `WriterError` with `reason`. */
 export const claudeFailure = (input: { readonly text: string; readonly reason: string }): WriterError | OutsideServiceUnavailable =>
-  CLAUDE_UNAVAILABLE.test(input.text) ? new OutsideServiceUnavailable({ service: 'claude', reason: input.text.slice(0, 600) }) : new WriterError({ reason: input.reason });
+  CLAUDE_UNAVAILABLE.test(input.text) ? new OutsideServiceUnavailable({ service: 'claude', reason: input.text.slice(0, 600), retryAt: Option.none() }) : new WriterError({ reason: input.reason });
 
 /** Which Claude account and model the calls run on, and where each call's system prompt file is written. */
 export interface WriterConfig {

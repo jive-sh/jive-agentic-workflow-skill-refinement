@@ -4,7 +4,7 @@ import { Context, Effect, type Option } from "effect"
 import OPUS_ACTION_JUDGE_ORIGINAL from "./evals/opus-action-judge-original.json"
 import OPUS_JUDGE_ORIGINAL from "./evals/opus-judge-original.json"
 import { judgeVersion } from "./evals/cases"
-import { OutsideServiceUnavailable } from "./outside"
+import { OutsideServiceUnavailable } from "@jive-sh/workflow-platform"
 
 /** A machine's own cache of what a step worked out once (the judge's calibration, each A/B case's section), never synced. */
 export interface IMachineCache {

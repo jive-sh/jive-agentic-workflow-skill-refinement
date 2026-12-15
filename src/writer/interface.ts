@@ -2,7 +2,7 @@
  * THE GENERATIVE MODEL, for the steps that must write text: drafting a skill edit and writing a reply under a skill
  * version. Each call is a fresh, small request with only the text the step gives it: no tools, no settings, no history.
  */
-import type { OutsideServiceUnavailable } from '../outside';
+import type { OutsideServiceUnavailable } from '@jive-sh/workflow-platform';
 import { Context, Data, type Effect } from 'effect';
 
 /** What one call spent, as the model's API reported it, and its list price. */

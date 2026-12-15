@@ -1,10 +1,8 @@
 /**
- * WHEN AN ITEM THAT STOPPED ON A SERVICE OUTSIDE IT RUNS AGAIN: at the reset a Claude limit states, else an hour on. It
- * waits in the workflow's `waitingOnService` end state until the retries workflow sends it back through `rerun`.
+ * WHEN A STEP STOPPED BY A SERVICE OUTSIDE IT RUNS AGAIN: at the reset a Claude limit states. A step fails with the
+ * platform's `OutsideServiceUnavailable` carrying it (`guarded`), and the platform keeps the item's place in its queue
+ * until then; with no reset stated, the platform's own wait applies.
  */
-
-/** How long after a failure of Jev or of the generative model, other than a usage limit with a stated reset, an item runs again. */
-export const RETRY_AFTER_SECONDS = 60 * 60;
 
 const DAY = 24 * 60 * 60;
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
@@ -28,6 +26,3 @@ export const resetAfter = (input: { readonly message: string; readonly at: numbe
   const today = Date.UTC(from.getUTCFullYear(), from.getUTCMonth(), from.getUTCDate(), hour, minute) / 1000;
   return today > input.at ? today : today + DAY;
 };
-
-/** When an item that stopped on an outside service at `at` (unix seconds) runs again. Pure. */
-export const retryAtOf = (input: { readonly message: string; readonly at: number }): number => resetAfter(input) ?? input.at + RETRY_AFTER_SECONDS;

@@ -56,8 +56,6 @@ export const refinementTask = TaskSchema.make({
     previousWhy: emptyUntilSet(Schema.String),
     currentText: emptyUntilSet(CurrentText),
     ranked: emptyUntilSet(RankedRecord),
-    /** When an item stopped on Claude or Jev runs again, unix seconds. */
-    retryAt: emptyUntilSet(Schema.Finite),
     /** What was installed for the item, once it was. */
     installed: emptyUntilSet(Schema.Struct({
       skill: Schema.String, rule: Schema.String, wordsBefore: Schema.Finite, wordsAfter: Schema.Finite,
