@@ -28,6 +28,14 @@ const wait = (ms: number) => {
   now += ms
   setSystemTime(new Date(now))
 }
+/**
+ * Moves the clock to `at`. convex-test runs each transaction at least a millisecond after the last commit when the
+ * clock stands still, so the platform's own times can be ahead of `now`: a retry wait counts from the failure time it recorded.
+ */
+const waitUntil = (at: number) => {
+  now = at
+  setSystemTime(new Date(now))
+}
 
 afterEach(() => {
   now = START
@@ -48,9 +56,14 @@ async function platform() {
       const taken = await backend.mutation(api.worker.take, { worker: "testbox", steps: [{ workflow, step: "calibrate" }], leaseMs: 60_000 })
       return taken === null ? null : { run: taken.run, task: taken.task.id }
     },
-    /** Fails a run as the worker reports it: with `outside` when an outside service failed it. */
-    fail: (run: Id<"stepRuns">, outside?: { readonly service: string; readonly reason: string; readonly retryAt?: number }) =>
-      backend.mutation(api.worker.fail, { run, error: "Calibrate failed", ...(outside === undefined ? {} : { outside }) }),
+    /**
+     * Fails a run as the worker reports it, with `outside` when an outside service failed it, and returns when the
+     * platform recorded the failure, the time its task's wait counts from.
+     */
+    fail: async (run: Id<"stepRuns">, outside?: { readonly service: string; readonly reason: string; readonly retryAt?: number }): Promise<number> => {
+      await backend.mutation(api.worker.fail, { run, error: "Calibrate failed", ...(outside === undefined ? {} : { outside }) })
+      return (await backend.run(async (ctx) => (await ctx.db.get(run))!.endedAt))!
+    },
     endedAs: async (task: Id<"tasks">): Promise<string | undefined> => (await backend.query(api.tasks.get, { task }))?.endedAs,
   }
 }
@@ -85,18 +98,18 @@ test("outside failures never use up an item's tries", async () => {
     await p.fail((await p.take())!.run, { ...weeklyLimit, retryAt: reset })
     wait(reset - now)
   }
-  await p.fail((await p.take())!.run)
+  const failedAt = await p.fail((await p.take())!.run)
   expect(await p.endedAs(task)).toBeUndefined()
-  wait(RETRIES.delayMs)
+  waitUntil(failedAt + RETRIES.delayMs)
   expect((await p.take())?.task).toBe(task)
 })
 
 test("a failure of the item's own still counts as a try, and its second in a row parks the item at failed", async () => {
   const p = await platform()
   const task = await p.arrive("first")
-  await p.fail((await p.take())!.run)
+  const failedAt = await p.fail((await p.take())!.run)
   expect(await p.endedAs(task)).toBeUndefined()
-  wait(RETRIES.delayMs)
+  waitUntil(failedAt + RETRIES.delayMs)
   await p.fail((await p.take())!.run)
   expect(await p.endedAs(task)).toBe(RETRIES.giveUp)
 })
