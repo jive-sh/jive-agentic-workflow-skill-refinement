@@ -21,15 +21,12 @@ export const classifyOnLauncher = step.code({
   retries: RETRIES,
   run: function* (task) {
     return yield* guardedAt(() => Date.now() / 1000, function* () {
-      const model = task.resources?.["classifier"]?.instance
-      const library = task.resources?.["skills"]?.instance
-      if (model === undefined || library === undefined) return yield* Effect.fail("Classify requires a bound classifier and skills library")
       const text = yield* readText(task.files, "item.md")
-      const sections = yield* sectionsFromLibrary({ resource: "skills", library })
+      const sections = yield* sectionsFromLibrary({ resource: "skills" })
       const resources = yield* Resources.Resources
       return yield* Effect.gen(() => classifyItem(text, sections)).pipe(Effect.provideService(Jev, {
         *ask(input) {
-          return yield* Effect.gen(() => classifyWithResource({ resource: "classifier", model, ...input })).pipe(
+          return yield* Effect.gen(() => classifyWithResource({ resource: "classifier", ...input })).pipe(
             Effect.provideService(Resources.Resources, resources),
           )
         },

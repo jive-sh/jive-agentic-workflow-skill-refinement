@@ -22,7 +22,6 @@ const Classification = Schema.Union([
 /** The classifier resource contract, independent of the connector bound by the organization. */
 export const classifyWithResource = function* <Q extends Readonly<Record<string, JevQuestion>>>(input: {
   readonly resource: string
-  readonly model: string
   readonly state: unknown
   readonly questions: Q
 }): Effect.fn.Return<JevAnswers<Q>, JevError | OutsideServiceUnavailable, Resources.Resources> {
@@ -32,7 +31,6 @@ export const classifyWithResource = function* <Q extends Readonly<Record<string,
     module: "classifiers",
     function: "classify",
     args: {
-      id: input.model,
       state: input.state,
       questions: Object.fromEntries(Object.entries(input.questions).map(([name, question]) => [
         name, question.type === "noul" ? { ...question, type: "yesNo" } : question,

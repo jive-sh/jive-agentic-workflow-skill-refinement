@@ -4,7 +4,7 @@ import { type IResourceCalls, type IWorkflowPlatformClient, PlatformCallFailed, 
 import { Effect, Option, Schema } from "effect"
 import { FetchHttpClient } from "effect/http"
 import {
-  classifyLauncherFixture, fixtureFileRef, fixtureModule, fixtureToken, library, machine, model, resourceBindings, workflow,
+  classifyLauncherFixture, fixtureFileRef, fixtureModule, fixtureToken, machine, model, resourceBindings, workflow,
 } from "./classify-launcher.fixture"
 
 const item = "His words: reply before running a tool."
@@ -66,7 +66,7 @@ test("The platform launches Classify with its declared machine and both bound re
         })
         if (!taken) return null
         takenRuns.set(taken.run, taken.run)
-        return { ...taken, resources: resourceBindings }
+        return taken
       },
       *complete(input) {
         const run = takenRuns.get(input.run)
@@ -89,7 +89,7 @@ test("The platform launches Classify with its declared machine and both bound re
           *call(input) {
             if (!takenRuns.has(input.run)) return yield* Effect.fail(new PlatformCallFailed({ call: input.function, cause: "no fixture run" }))
             calls.push(input)
-            if (input.resource === "skills" && input.module === "libraries" && input.args["id"] === library) {
+            if (input.resource === "skills" && input.module === "libraries") {
               if (input.function === "listSkills") {
                 return { status: "listed", skills: [{ name: "collaboration", files: 1, editedAt: null, editedBy: null }] }
               }
@@ -97,7 +97,7 @@ test("The platform launches Classify with its declared machine and both bound re
                 return { status: "found", text: skill, hash: new Bun.CryptoHasher("sha256").update(skill).digest("hex") }
               }
             }
-            if (input.resource === "classifier" && input.module === "classifiers" && input.function === "classify" && input.args["id"] === model) {
+            if (input.resource === "classifier" && input.module === "classifiers" && input.function === "classify") {
               const placement = calls.filter((call) => call.resource === "classifier").length === 1
               return {
                 status: "classified", model, inputTokens: 10, outputTokens: 1,
@@ -123,11 +123,11 @@ test("The platform launches Classify with its declared machine and both bound re
     expect(failures).toEqual([])
     const [run] = takenRuns.keys()
     expect(fileReads).toEqual([{ token: `Bearer ${fixtureToken}`, run, ref: fixtureFileRef }])
-    expect(calls.map(({ run, resource, module, function: name, args }) => ({ run, resource, module, name, id: args["id"] }))).toEqual([
-      { run, resource: "skills", module: "libraries", name: "listSkills", id: library },
-      { run, resource: "skills", module: "libraries", name: "readFile", id: library },
-      { run, resource: "classifier", module: "classifiers", name: "classify", id: model },
-      { run, resource: "classifier", module: "classifiers", name: "classify", id: model },
+    expect(calls.map(({ run, resource, module, function: name, args }) => ({ run, resource, module, name, fields: Object.keys(args).sort() }))).toEqual([
+      { run, resource: "skills", module: "libraries", name: "listSkills", fields: [] },
+      { run, resource: "skills", module: "libraries", name: "readFile", fields: ["path"] },
+      { run, resource: "classifier", module: "classifiers", name: "classify", fields: ["questions", "state"] },
+      { run, resource: "classifier", module: "classifiers", name: "classify", fields: ["questions", "state"] },
     ])
     expect(calls[2]?.args["state"]).toEqual({ feedback_item: item })
 

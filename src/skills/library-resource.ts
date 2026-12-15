@@ -20,14 +20,13 @@ const FileRead = Schema.Union([
 /** Reads the sections from the bound skill library through its resource contract. */
 export const sectionsFromLibrary = function* (input: {
   readonly resource: string
-  readonly library: string
 }): Effect.fn.Return<ReadonlyArray<SkillSection>, SkillFilesError, Resources.Resources> {
   const resources = yield* Resources.Resources
   const list = yield* Effect.gen(() => resources.call({
     resource: input.resource,
     module: "libraries",
     function: "listSkills",
-    args: { id: input.library },
+    args: {},
   })).pipe(
     Effect.flatMap(Schema.decodeUnknownEffect(SkillList)),
     Effect.mapError((error) => new SkillFilesError({ reason: `Could not list skills: ${error.message}` })),
@@ -41,7 +40,7 @@ export const sectionsFromLibrary = function* (input: {
       resource: input.resource,
       module: "libraries",
       function: "readFile",
-      args: { id: input.library, path },
+      args: { path },
     })).pipe(
       Effect.flatMap(Schema.decodeUnknownEffect(FileRead)),
       Effect.mapError((error) => new SkillFilesError({ reason: `Could not read ${path}: ${error.message}` })),
