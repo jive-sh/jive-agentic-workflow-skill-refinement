@@ -83,7 +83,7 @@ export async function classifyLauncherFixture(options: { siteUrl: string }) {
   const requirementsFor = () => [
     { name: "machines", status: "bound" as const, binding: { provider: "compute", type: "worker", connection: "fakeCompute:fixture", instance: "fixture-pool" } },
     ...Object.entries(resourceBindings).map(([name, binding]) => (
-      bound.has(name) ? { name, status: "bound" as const, binding } : { name, status: "unbound" as const }
+      bound.has(name) ? { name, status: "bound" as const, binding } : { name, status: "unbound" as const, reason: "fixture binding withheld" }
     )),
   ]
   const install = computeLauncherFunctions({
