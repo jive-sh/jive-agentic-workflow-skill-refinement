@@ -80,6 +80,12 @@ export async function classifyLauncherFixture(options: { siteUrl: string }) {
   const components: Record<string, object> = componentsGeneric()
   const component = components[workflow.name] as ComponentApi
   const bound = new Set(Object.keys(resourceBindings))
+  const requirementsFor = () => [
+    { name: "machines", status: "bound" as const, binding: { provider: "compute", type: "worker", connection: "fakeCompute:fixture", instance: "fixture-pool" } },
+    ...Object.entries(resourceBindings).map(([name, binding]) => (
+      bound.has(name) ? { name, status: "bound" as const, binding } : { name, status: "unbound" as const }
+    )),
+  ]
   const install = computeLauncherFunctions({
     module: "launcher",
     organization: "fixture-org",
@@ -88,12 +94,8 @@ export async function classifyLauncherFixture(options: { siteUrl: string }) {
     workflows: [workflow],
     components,
     resources: {
-      requirementsFor: async () => [
-        { name: "machines", status: "bound", binding: { provider: "compute", type: "worker", connection: "fakeCompute:fixture", instance: "fixture-pool" } },
-        ...Object.entries(resourceBindings).map(([name, binding]) => (
-          bound.has(name) ? { name, status: "bound" as const, binding } : { name, status: "unbound" as const }
-        )),
-      ],
+      requirementsFor: async () => requirementsFor(),
+      reconcileGrants: async () => {},
       grantsOn: async () => [],
     },
     inventory: { connections: async () => [{ connection: "fakeCompute:fixture" }] },
@@ -165,7 +167,15 @@ export async function classifyLauncherFixture(options: { siteUrl: string }) {
     },
     take: (input: { worker: string; steps: Array<{ workflow: string; step: string }>; leaseMs: number }) =>
       t.run(async (ctx) => {
-        if (!await computeTakeAllowed({ db: ctx.db, device: input.worker, steps: input.steps })) return null
+        const registered = await ctx.runQuery(component.workflows.get, { workflow: workflow.name })
+        if (!await computeTakeAllowed({
+          db: ctx.db,
+          device: input.worker,
+          definition: workflow,
+          registered,
+          requirements: requirementsFor(),
+          steps: input.steps,
+        })) return null
         return ctx.runMutation(component.worker.take, input)
       }),
   }
