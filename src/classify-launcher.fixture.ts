@@ -1,11 +1,11 @@
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import {
-  computeLauncherFunctions, computeLauncherTables, computeTakeAllowed, Workflow, type MachineSpec,
+  computeLauncherFunctions, computeLauncherTables, computeTakeAllowed, Workflow, type MachineSpec, type WorkerCapability,
 } from "@jive-sh/workflow-platform"
 import type { ComponentApi } from "@jive-sh/workflow-platform/component/_generated/component.js"
 import schema from "@jive-sh/workflow-platform/component/schema.ts"
-import { actionGeneric, componentsGeneric, defineSchema, makeFunctionReference, mutationGeneric } from "convex/server"
+import { actionGeneric, componentsGeneric, defineSchema, makeFunctionReference } from "convex/server"
 import { v, type Infer } from "convex/values"
 import { convexTest } from "convex-test"
 import { classifyOnLauncher, classifyResources } from "./classify-on-launcher"
@@ -58,8 +58,9 @@ const componentModules = Object.fromEntries(
 const providerArgs = {
   connection: v.literal("fixture"),
   caller: v.object({ holder: v.literal(`workflow:${workflow.name}`), organization: v.literal("fixture-org") }),
+  id: v.literal("fixture-pool"),
 }
-const lookupArgs = { ...providerArgs, id: v.string() }
+const lookupArgs = { ...providerArgs, worker: v.string() }
 const createArgs = {
   ...providerArgs,
   spec: v.object({
@@ -79,10 +80,11 @@ const createArgs = {
 export async function classifyLauncherFixture(options: { siteUrl: string }) {
   const components: Record<string, object> = componentsGeneric()
   const component = components[workflow.name] as ComponentApi
-  const bound = new Set(Object.keys(resourceBindings))
+  const bound = new Set(["machines", ...Object.keys(resourceBindings)])
+  const workerBinding = { provider: "compute", type: "worker", connection: "fakeCompute:fixture", instance: "fixture-pool" }
+  const { workers } = components["fakeCompute"] as { workers: WorkerCapability["workers"] }
   const requirementsFor = () => [
-    { name: "machines", status: "bound" as const, binding: { provider: "compute", type: "worker", connection: "fakeCompute:fixture", instance: "fixture-pool" } },
-    ...Object.entries(resourceBindings).map(([name, binding]) => (
+    ...Object.entries({ machines: workerBinding, ...resourceBindings }).map(([name, binding]) => (
       bound.has(name) ? { name, status: "bound" as const, binding } : { name, status: "unbound" as const, reason: "fixture binding withheld" }
     )),
   ]
@@ -95,11 +97,14 @@ export async function classifyLauncherFixture(options: { siteUrl: string }) {
     components,
     resources: {
       requirementsFor: async () => requirementsFor(),
-      reconcileGrants: async () => {},
-      grantsOn: async () => [],
+      firstAvailableModel: async () => null,
+      workerCapability: async (_, request) => {
+        if (request.workflow !== workflow.name || request.step !== "classify" || request.resource !== "machines"
+          || request.permission !== "run" || request.binding.connection !== workerBinding.connection
+          || request.binding.instance !== workerBinding.instance || !bound.has("machines")) return null
+        return { caller: { holder: `workflow:${workflow.name}`, organization: "fixture-org" }, workers }
+      },
     },
-    inventory: { connections: async () => [{ connection: "fakeCompute:fixture" }] },
-    readSpendingLimit: async () => ({ holds: false }),
     workflowHolder: (name) => `workflow:${name}`,
     organizationIssuer: () => options.siteUrl,
     signingKey: () => undefined,
@@ -125,25 +130,19 @@ export async function classifyLauncherFixture(options: { siteUrl: string }) {
   })
   t.registerComponent("fakeCompute", defineSchema({}), {
     "./_generated/api.ts": async () => ({}),
-    "./connection.ts": async () => ({
-      allow: mutationGeneric({
-        args: { connection: v.literal("fixture"), organization: v.literal("fixture-org"), holder: v.string(), grants: v.array(v.any()) },
-        handler: () => null,
-      }),
-    }),
     "./workers.ts": async () => ({
-      create,
-      get: actionGeneric({
+      createBound: create,
+      getBound: actionGeneric({
         args: lookupArgs,
-        handler: (_, { id }) => machines.has(id)
+        handler: (_, { worker }) => machines.has(worker)
           ? { status: "found", resource: { state: "running", exitCode: null } }
           : { status: "missing" },
       }),
-      remove: actionGeneric({
+      removeBound: actionGeneric({
         args: lookupArgs,
-        handler: (_, { id }) => {
-          if (!machines.delete(id)) return { status: "missing" }
-          removed.push(id)
+        handler: (_, { worker }) => {
+          if (!machines.delete(worker)) return { status: "missing" }
+          removed.push(worker)
           return { status: "removed" }
         },
       }),

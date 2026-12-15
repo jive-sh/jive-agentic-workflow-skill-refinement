@@ -27,7 +27,7 @@ test("The platform launches Classify with its declared machine and both bound re
   try {
     process.env["CONVEX_CLOUD_URL"] = site.url.origin
     const f = await classifyLauncherFixture({ siteUrl: site.url.origin })
-    for (const name of Object.keys(resourceBindings)) {
+    for (const name of ["machines", ...Object.keys(resourceBindings)]) {
       f.bound.delete(name)
       await f.launch()
       expect(f.created).toEqual([])

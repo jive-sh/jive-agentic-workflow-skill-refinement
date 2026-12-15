@@ -11,31 +11,13 @@ jobs:
   classify-launcher:
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    env:
-      PLATFORM_REF: de6b656a79c6fc6b5ad15922ca4f3e0ee0354b78
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/checkout@v7
-        with:
-          repository: jive-sh/workflow-platform
-          ref: ${{ env.PLATFORM_REF }}
-          path: .proof-platform
-          persist-credentials: false
       - uses: oven-sh/setup-bun@v2
-      - name: Build the pinned platform package
-        working-directory: .proof-platform
-        run: |
-          test "$(git rev-parse HEAD)" = "$PLATFORM_REF"
-          bun install --frozen-lockfile
-          bun run jive:cicd:build
-          cd dist/base
-          bun pm pack --ignore-scripts --filename workflow-platform-proof.tgz
-          mv workflow-platform-proof.tgz "$RUNNER_TEMP/"
       - name: Run the synthetic Classify launcher proof
         run: |
           bun install --frozen-lockfile
-          bun add --dev "$RUNNER_TEMP/workflow-platform-proof.tgz"
           bun run compile
           bun run jive:cicd:audit
