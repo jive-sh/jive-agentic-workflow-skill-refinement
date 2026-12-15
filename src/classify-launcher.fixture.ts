@@ -124,8 +124,9 @@ export async function classifyLauncherFixture(options: { siteUrl: string }) {
     args: createArgs,
     handler: (_, { spec }) => {
       created.push(spec)
-      machines.add(`${spec.pool}/${spec.name}`)
-      return { status: "ready", resource: { state: "starting" } }
+      const id = `${spec.pool}/${spec.name}`
+      machines.add(id)
+      return { status: "ready", resource: { id, pool: spec.pool, state: "starting" } }
     },
   })
   t.registerComponent("fakeCompute", defineSchema({}), {
@@ -134,8 +135,8 @@ export async function classifyLauncherFixture(options: { siteUrl: string }) {
       createBound: create,
       getBound: actionGeneric({
         args: lookupArgs,
-        handler: (_, { worker }) => machines.has(worker)
-          ? { status: "found", resource: { state: "running", exitCode: null } }
+        handler: (_, { worker, id }) => machines.has(worker)
+          ? { status: "found", resource: { id: worker, pool: id, state: "running", exitCode: null } }
           : { status: "missing" },
       }),
       removeBound: actionGeneric({
