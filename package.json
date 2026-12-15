@@ -47,7 +47,7 @@
     "effect": "^4.1.7"
   },
   "devDependencies": {
-    "@jive-sh/workflow-platform": "2.1.0",
+    "@jive-sh/workflow-platform": "2.2.0",
     "@types/bun": "^1.4.5",
     "convex": "^1.51.0",
     "effect": "4.1.7",
