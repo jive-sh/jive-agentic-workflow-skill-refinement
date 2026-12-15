@@ -9,7 +9,7 @@ import { sectionsFromLibrary } from "./skills/library-resource"
 import { guardedAt, RETRIES, step } from "./steps-shared"
 
 export const classifyResources = {
-  machines: { provider: "compute", type: "worker" },
+  machines: { provider: "compute", type: "worker", permissions: ["run"] },
   classifier: { provider: "classifier", type: "classifier", permissions: ["classify"] },
   skills: { provider: "skill-files", type: "library", permissions: ["read"] },
 } satisfies NonNullable<Parameters<typeof Workflow.make>[0]["resources"]>
