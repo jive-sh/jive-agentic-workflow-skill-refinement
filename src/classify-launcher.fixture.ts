@@ -105,6 +105,7 @@ export async function classifyLauncherFixture(options: { siteUrl: string }) {
         return { caller: { holder: `workflow:${workflow.name}`, organization: "fixture-org" }, workers }
       },
     },
+    readSpendingLimit: async () => ({ holds: false }),
     organizationIssuer: () => options.siteUrl,
     signingKey: () => undefined,
     signWorkerToken: async () => fixtureToken,
