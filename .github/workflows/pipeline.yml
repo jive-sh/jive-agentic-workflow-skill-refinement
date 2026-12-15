@@ -1,23 +1,40 @@
-name: CI/CD Pipeline
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+name: Classify launcher proof
 
 on:
-  pull_request:
   push:
-  workflow_dispatch:
+    branches: [ci/classify-platform-launcher]
 
-# A reusable workflow can only reduce the caller's permissions, never raise them. The deploy job needs
-# id-token:write for trusted publishing, so the caller grants it here; without it GitHub rejects the
-# whole workflow before any job starts, with no logs and no annotation to say why.
 permissions:
   contents: read
-  id-token: write
 
 jobs:
-  pipeline:
-    name: Pipeline
-    uses: jive-sh/jive/.github/workflows/reusable-pipeline.yml@main
-    secrets: inherit
+  classify-launcher:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PLATFORM_REF: de6b656a79c6fc6b5ad15922ca4f3e0ee0354b78
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: jive-sh/workflow-platform
+          ref: ${{ env.PLATFORM_REF }}
+          path: .proof-platform
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+      - name: Build the pinned platform package
+        working-directory: .proof-platform
+        run: |
+          test "$(git rev-parse HEAD)" = "$PLATFORM_REF"
+          bun install --frozen-lockfile
+          bun run jive:cicd:build
+          cd dist/base
+          bun pm pack --ignore-scripts --destination "$RUNNER_TEMP" --filename workflow-platform-proof.tgz
+      - name: Run the synthetic Classify launcher proof
+        run: |
+          bun install --frozen-lockfile
+          bun add --dev "$RUNNER_TEMP/workflow-platform-proof.tgz"
+          bun run compile
+          bun run jive:cicd:audit
