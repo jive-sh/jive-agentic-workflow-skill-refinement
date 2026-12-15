@@ -5,85 +5,37 @@
                   xmlns:jive="https://jive.sh/schema/workflow/1"
                   id="skillRefinementDefinitions" targetNamespace="https://jive.sh/workflows">
   <bpmn:message id="feedbackItem" name="feedback item" />
-  <bpmn:signal id="rerunSignal" name="run again" />
   <bpmn:process id="skillRefinement" name="Skill refinement" isExecutable="true" jive:export="skillRefinement" jive:module="./src/skill-refinement.ts">
-    <bpmn:documentation>One feedback item becomes a tested change to the synced skills. Every 5 minutes, Requeue due sends parked items back when their reason to wait is gone: a Claude or Jev reset passed, or what they ran on changed.</bpmn:documentation>
-    <bpmn:startEvent id="itemArrives" name="a feedback item arrives" jive:kind="task" jive:schema="refinementTask"><bpmn:outgoing>toCalibrateFirst</bpmn:outgoing><bpmn:messageEventDefinition messageRef="feedbackItem" /></bpmn:startEvent>
-    <bpmn:startEvent id="rerun" name="run again" jive:kind="request"><bpmn:outgoing>toCalibrateAgain</bpmn:outgoing><bpmn:signalEventDefinition signalRef="rerunSignal" /></bpmn:startEvent>
-    <bpmn:startEvent id="everyFiveMinutes" name="every 5 minutes" jive:kind="timer" jive:turn="requeueTurn"><bpmn:outgoing>toRequeueDue</bpmn:outgoing><bpmn:timerEventDefinition><bpmn:timeCycle xsi:type="bpmn:tFormalExpression">R/PT5M</bpmn:timeCycle></bpmn:timerEventDefinition></bpmn:startEvent>
+    <bpmn:documentation>A feedback item, or a weekly review of every skill, becomes one tested change set to the synced skills: Plan writes it, Test answers the eval cases it touches and passes it only when no case regresses and the skills get no longer, and Install writes it. A step that can't reach an outside service waits at that step and is taken again later.</bpmn:documentation>
+    <bpmn:startEvent id="itemArrives" name="a feedback item arrives" jive:kind="task" jive:schema="refinementTask"><bpmn:outgoing>fromItem</bpmn:outgoing><bpmn:messageEventDefinition messageRef="feedbackItem" /></bpmn:startEvent>
+    <bpmn:startEvent id="everyWeek" name="every week" jive:kind="timer" jive:turn="reviewTurn"><bpmn:outgoing>fromWeek</bpmn:outgoing><bpmn:timerEventDefinition><bpmn:timeCycle xsi:type="bpmn:tFormalExpression">R/P1W</bpmn:timeCycle></bpmn:timerEventDefinition></bpmn:startEvent>
 
-    <bpmn:serviceTask id="requeueDue" name="Requeue due" jive:kind="code" jive:export="requeueDue"><bpmn:incoming>toRequeueDue</bpmn:incoming><bpmn:outgoing>toChecked</bpmn:outgoing></bpmn:serviceTask>
+    <bpmn:exclusiveGateway id="planJoin"><bpmn:incoming>fromItem</bpmn:incoming><bpmn:incoming>fromWeek</bpmn:incoming><bpmn:incoming>testRevise</bpmn:incoming><bpmn:incoming>installChanged</bpmn:incoming><bpmn:outgoing>toPlan</bpmn:outgoing></bpmn:exclusiveGateway>
+    <bpmn:task id="plan" name="Plan" jive:kind="agent" jive:export="plan"><bpmn:incoming>toPlan</bpmn:incoming><bpmn:outgoing>fromPlan</bpmn:outgoing></bpmn:task>
+    <bpmn:exclusiveGateway id="planEnds" name="anything to change?" jive:ends="plan"><bpmn:incoming>fromPlan</bpmn:incoming><bpmn:outgoing>planned</bpmn:outgoing><bpmn:outgoing>planNothing</bpmn:outgoing></bpmn:exclusiveGateway>
 
-    <bpmn:task id="calibrate" name="Calibrate judge" jive:kind="agent" jive:export="calibrate"><bpmn:incoming>toCalibrateFirst</bpmn:incoming><bpmn:incoming>toCalibrateAgain</bpmn:incoming><bpmn:outgoing>fromCalibrate</bpmn:outgoing></bpmn:task>
-    <bpmn:exclusiveGateway id="calibrateEnds" name="judge calibrated?" jive:ends="calibrate"><bpmn:incoming>fromCalibrate</bpmn:incoming><bpmn:outgoing>calibrateUsable</bpmn:outgoing><bpmn:outgoing>calibrateNotUsable</bpmn:outgoing><bpmn:outgoing>calibrateWaits</bpmn:outgoing><bpmn:outgoing>calibrateFails</bpmn:outgoing></bpmn:exclusiveGateway>
+    <bpmn:task id="test" name="Test" jive:kind="agent" jive:export="test"><bpmn:incoming>planned</bpmn:incoming><bpmn:outgoing>fromTest</bpmn:outgoing></bpmn:task>
+    <bpmn:exclusiveGateway id="testEnds" name="no case regresses and no longer?" jive:ends="test"><bpmn:incoming>fromTest</bpmn:incoming><bpmn:outgoing>testPasses</bpmn:outgoing><bpmn:outgoing>testRevise</bpmn:outgoing><bpmn:outgoing>testRejected</bpmn:outgoing></bpmn:exclusiveGateway>
 
-    <bpmn:serviceTask id="classify" name="Classify" jive:kind="code" jive:export="classify"><bpmn:incoming>calibrateUsable</bpmn:incoming><bpmn:outgoing>fromClassify</bpmn:outgoing></bpmn:serviceTask>
-    <bpmn:exclusiveGateway id="classifyEnds" name="classified?" jive:ends="classify"><bpmn:incoming>fromClassify</bpmn:incoming><bpmn:outgoing>classifyDone</bpmn:outgoing><bpmn:outgoing>classifyWaits</bpmn:outgoing><bpmn:outgoing>classifyFails</bpmn:outgoing></bpmn:exclusiveGateway>
-
-    <bpmn:exclusiveGateway id="draftAgainJoin"><bpmn:incoming>classifyDone</bpmn:incoming><bpmn:incoming>draftAgain</bpmn:incoming><bpmn:incoming>judgeDraftAgain</bpmn:incoming><bpmn:outgoing>toDraft</bpmn:outgoing></bpmn:exclusiveGateway>
-    <bpmn:task id="draft" name="Draft" jive:kind="agent" jive:export="draft"><bpmn:incoming>toDraft</bpmn:incoming><bpmn:outgoing>fromDraft</bpmn:outgoing></bpmn:task>
-    <bpmn:exclusiveGateway id="draftEnds" name="a candidate applies?" jive:ends="draft"><bpmn:incoming>fromDraft</bpmn:incoming><bpmn:outgoing>draftDone</bpmn:outgoing><bpmn:outgoing>draftAgain</bpmn:outgoing><bpmn:outgoing>draftNone</bpmn:outgoing><bpmn:outgoing>draftWaits</bpmn:outgoing><bpmn:outgoing>draftFails</bpmn:outgoing></bpmn:exclusiveGateway>
-
-    <bpmn:serviceTask id="choose" name="Choose examples" jive:kind="code" jive:export="choose"><bpmn:incoming>draftDone</bpmn:incoming><bpmn:outgoing>fromChoose</bpmn:outgoing></bpmn:serviceTask>
-    <bpmn:exclusiveGateway id="chooseEnds" name="chosen?" jive:ends="choose"><bpmn:incoming>fromChoose</bpmn:incoming><bpmn:outgoing>chooseDone</bpmn:outgoing><bpmn:outgoing>chooseWaits</bpmn:outgoing><bpmn:outgoing>chooseFails</bpmn:outgoing></bpmn:exclusiveGateway>
-
-    <bpmn:task id="ab" name="A/B" jive:kind="agent" jive:export="ab"><bpmn:incoming>chooseDone</bpmn:incoming><bpmn:outgoing>fromAb</bpmn:outgoing></bpmn:task>
-    <bpmn:exclusiveGateway id="abEnds" name="written?" jive:ends="ab"><bpmn:incoming>fromAb</bpmn:incoming><bpmn:outgoing>abDone</bpmn:outgoing><bpmn:outgoing>abWaits</bpmn:outgoing><bpmn:outgoing>abFails</bpmn:outgoing></bpmn:exclusiveGateway>
-
-    <bpmn:task id="judge" name="Judge" jive:kind="agent" jive:export="judge"><bpmn:incoming>abDone</bpmn:incoming><bpmn:outgoing>fromJudge</bpmn:outgoing></bpmn:task>
-    <bpmn:exclusiveGateway id="judgeEnds" name="a candidate wins?" jive:ends="judge"><bpmn:incoming>fromJudge</bpmn:incoming><bpmn:outgoing>judgeWinner</bpmn:outgoing><bpmn:outgoing>judgeDraftAgain</bpmn:outgoing><bpmn:outgoing>judgeNone</bpmn:outgoing><bpmn:outgoing>judgeWaits</bpmn:outgoing><bpmn:outgoing>judgeFails</bpmn:outgoing></bpmn:exclusiveGateway>
-
-    <bpmn:serviceTask id="install" name="Install" jive:kind="code" jive:export="install"><bpmn:incoming>judgeWinner</bpmn:incoming><bpmn:outgoing>fromInstall</bpmn:outgoing></bpmn:serviceTask>
-    <bpmn:exclusiveGateway id="installEnds" name="installed?" jive:ends="install"><bpmn:incoming>fromInstall</bpmn:incoming><bpmn:outgoing>installDone</bpmn:outgoing><bpmn:outgoing>installGone</bpmn:outgoing><bpmn:outgoing>installWaits</bpmn:outgoing><bpmn:outgoing>installFails</bpmn:outgoing></bpmn:exclusiveGateway>
+    <bpmn:serviceTask id="install" name="Install" jive:kind="code" jive:export="install"><bpmn:incoming>testPasses</bpmn:incoming><bpmn:outgoing>fromInstall</bpmn:outgoing></bpmn:serviceTask>
+    <bpmn:exclusiveGateway id="installEnds" name="installed?" jive:ends="install"><bpmn:incoming>fromInstall</bpmn:incoming><bpmn:outgoing>installDone</bpmn:outgoing><bpmn:outgoing>installChanged</bpmn:outgoing></bpmn:exclusiveGateway>
 
     <bpmn:endEvent id="endInstalled" name="installed" jive:end="installed"><bpmn:incoming>installDone</bpmn:incoming></bpmn:endEvent>
-    <bpmn:endEvent id="endNoWinner" name="no winner" jive:end="noWinner"><bpmn:incoming>judgeNone</bpmn:incoming></bpmn:endEvent>
-    <bpmn:endEvent id="endNoCandidate" name="no candidate applies" jive:end="noCandidate"><bpmn:incoming>draftNone</bpmn:incoming></bpmn:endEvent>
-    <bpmn:endEvent id="endNoLongerApplies" name="the winner no longer applies" jive:end="noLongerApplies"><bpmn:incoming>installGone</bpmn:incoming></bpmn:endEvent>
-    <bpmn:endEvent id="endNotCalibrated" name="judge not calibrated" jive:end="judgeNotCalibrated"><bpmn:incoming>calibrateNotUsable</bpmn:incoming></bpmn:endEvent>
-    <bpmn:endEvent id="endWaiting" name="waiting on a service" jive:end="waitingOnService"><bpmn:incoming>calibrateWaits</bpmn:incoming><bpmn:incoming>classifyWaits</bpmn:incoming><bpmn:incoming>draftWaits</bpmn:incoming><bpmn:incoming>chooseWaits</bpmn:incoming><bpmn:incoming>abWaits</bpmn:incoming><bpmn:incoming>judgeWaits</bpmn:incoming><bpmn:incoming>installWaits</bpmn:incoming></bpmn:endEvent>
-    <bpmn:endEvent id="endFailed" name="failed" jive:end="failed"><bpmn:incoming>calibrateFails</bpmn:incoming><bpmn:incoming>classifyFails</bpmn:incoming><bpmn:incoming>draftFails</bpmn:incoming><bpmn:incoming>chooseFails</bpmn:incoming><bpmn:incoming>abFails</bpmn:incoming><bpmn:incoming>judgeFails</bpmn:incoming><bpmn:incoming>installFails</bpmn:incoming></bpmn:endEvent>
+    <bpmn:endEvent id="endNothingToChange" name="nothing to change" jive:end="nothingToChange"><bpmn:incoming>planNothing</bpmn:incoming></bpmn:endEvent>
+    <bpmn:endEvent id="endRejected" name="rejected" jive:end="rejected"><bpmn:incoming>testRejected</bpmn:incoming></bpmn:endEvent>
 
-    <bpmn:endEvent id="endChecked" name="checked" jive:end="checked"><bpmn:incoming>toChecked</bpmn:incoming></bpmn:endEvent>
-
-    <bpmn:sequenceFlow id="toRequeueDue" sourceRef="everyFiveMinutes" targetRef="requeueDue" />
-    <bpmn:sequenceFlow id="toChecked" sourceRef="requeueDue" targetRef="endChecked" />
-    <bpmn:sequenceFlow id="toCalibrateFirst" sourceRef="itemArrives" targetRef="calibrate" />
-    <bpmn:sequenceFlow id="toCalibrateAgain" sourceRef="rerun" targetRef="calibrate" />
-    <bpmn:sequenceFlow id="fromCalibrate" sourceRef="calibrate" targetRef="calibrateEnds" />
-    <bpmn:sequenceFlow id="calibrateUsable" name="usable" sourceRef="calibrateEnds" targetRef="classify" />
-    <bpmn:sequenceFlow id="calibrateNotUsable" name="notUsable" sourceRef="calibrateEnds" targetRef="endNotCalibrated" />
-    <bpmn:sequenceFlow id="calibrateWaits" name="waitingOnService" sourceRef="calibrateEnds" targetRef="endWaiting" />
-    <bpmn:sequenceFlow id="calibrateFails" name="failed" sourceRef="calibrateEnds" targetRef="endFailed" />
-    <bpmn:sequenceFlow id="fromClassify" sourceRef="classify" targetRef="classifyEnds" />
-    <bpmn:sequenceFlow id="classifyDone" name="classified" sourceRef="classifyEnds" targetRef="draftAgainJoin" />
-    <bpmn:sequenceFlow id="classifyWaits" name="waitingOnService" sourceRef="classifyEnds" targetRef="endWaiting" />
-    <bpmn:sequenceFlow id="classifyFails" name="failed" sourceRef="classifyEnds" targetRef="endFailed" />
-    <bpmn:sequenceFlow id="toDraft" sourceRef="draftAgainJoin" targetRef="draft" />
-    <bpmn:sequenceFlow id="fromDraft" sourceRef="draft" targetRef="draftEnds" />
-    <bpmn:sequenceFlow id="draftDone" name="drafted" sourceRef="draftEnds" targetRef="choose" />
-    <bpmn:sequenceFlow id="draftAgain" name="draftAgain" sourceRef="draftEnds" targetRef="draftAgainJoin" />
-    <bpmn:sequenceFlow id="draftNone" name="noneApplied" sourceRef="draftEnds" targetRef="endNoCandidate" />
-    <bpmn:sequenceFlow id="draftWaits" name="waitingOnService" sourceRef="draftEnds" targetRef="endWaiting" />
-    <bpmn:sequenceFlow id="draftFails" name="failed" sourceRef="draftEnds" targetRef="endFailed" />
-    <bpmn:sequenceFlow id="fromChoose" sourceRef="choose" targetRef="chooseEnds" />
-    <bpmn:sequenceFlow id="chooseDone" name="chosen" sourceRef="chooseEnds" targetRef="ab" />
-    <bpmn:sequenceFlow id="chooseWaits" name="waitingOnService" sourceRef="chooseEnds" targetRef="endWaiting" />
-    <bpmn:sequenceFlow id="chooseFails" name="failed" sourceRef="chooseEnds" targetRef="endFailed" />
-    <bpmn:sequenceFlow id="fromAb" sourceRef="ab" targetRef="abEnds" />
-    <bpmn:sequenceFlow id="abDone" name="written" sourceRef="abEnds" targetRef="judge" />
-    <bpmn:sequenceFlow id="abWaits" name="waitingOnService" sourceRef="abEnds" targetRef="endWaiting" />
-    <bpmn:sequenceFlow id="abFails" name="failed" sourceRef="abEnds" targetRef="endFailed" />
-    <bpmn:sequenceFlow id="fromJudge" sourceRef="judge" targetRef="judgeEnds" />
-    <bpmn:sequenceFlow id="judgeWinner" name="winner" sourceRef="judgeEnds" targetRef="install" />
-    <bpmn:sequenceFlow id="judgeDraftAgain" name="draftAgain" sourceRef="judgeEnds" targetRef="draftAgainJoin" />
-    <bpmn:sequenceFlow id="judgeNone" name="noWinner" sourceRef="judgeEnds" targetRef="endNoWinner" />
-    <bpmn:sequenceFlow id="judgeWaits" name="waitingOnService" sourceRef="judgeEnds" targetRef="endWaiting" />
-    <bpmn:sequenceFlow id="judgeFails" name="failed" sourceRef="judgeEnds" targetRef="endFailed" />
+    <bpmn:sequenceFlow id="fromItem" sourceRef="itemArrives" targetRef="planJoin" />
+    <bpmn:sequenceFlow id="fromWeek" sourceRef="everyWeek" targetRef="planJoin" />
+    <bpmn:sequenceFlow id="toPlan" sourceRef="planJoin" targetRef="plan" />
+    <bpmn:sequenceFlow id="fromPlan" sourceRef="plan" targetRef="planEnds" />
+    <bpmn:sequenceFlow id="planned" name="planned" sourceRef="planEnds" targetRef="test" />
+    <bpmn:sequenceFlow id="planNothing" name="nothingToChange" sourceRef="planEnds" targetRef="endNothingToChange" />
+    <bpmn:sequenceFlow id="fromTest" sourceRef="test" targetRef="testEnds" />
+    <bpmn:sequenceFlow id="testPasses" name="passes" sourceRef="testEnds" targetRef="install" />
+    <bpmn:sequenceFlow id="testRevise" name="revise" sourceRef="testEnds" targetRef="planJoin" />
+    <bpmn:sequenceFlow id="testRejected" name="rejected" sourceRef="testEnds" targetRef="endRejected" />
     <bpmn:sequenceFlow id="fromInstall" sourceRef="install" targetRef="installEnds" />
     <bpmn:sequenceFlow id="installDone" name="installed" sourceRef="installEnds" targetRef="endInstalled" />
-    <bpmn:sequenceFlow id="installGone" name="noLongerApplies" sourceRef="installEnds" targetRef="endNoLongerApplies" />
-    <bpmn:sequenceFlow id="installWaits" name="waitingOnService" sourceRef="installEnds" targetRef="endWaiting" />
-    <bpmn:sequenceFlow id="installFails" name="failed" sourceRef="installEnds" targetRef="endFailed" />
+    <bpmn:sequenceFlow id="installChanged" name="changedSinceRead" sourceRef="installEnds" targetRef="planJoin" />
   </bpmn:process>
 </bpmn:definitions>

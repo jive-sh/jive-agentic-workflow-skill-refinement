@@ -39,6 +39,8 @@ export const managedWorkerServices = (input: {
 }) => Layer.mergeAll(
   Layer.succeed(RefinementMachine, input.machine),
   JevLive(input.jev),
+  // Every Jev step also names the writer, which answers Jev's questions when TypeSafe can't.
+  WriterLive(input.writer),
   SkillSyncServiceFilesLive({ request: input.skillSync }),
   Layer.effect(Agents.AgentRunner, Effect.gen(function* () {
     const writer = yield* Writer
