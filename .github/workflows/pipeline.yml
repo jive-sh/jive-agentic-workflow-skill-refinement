@@ -31,7 +31,8 @@ jobs:
           bun install --frozen-lockfile
           bun run jive:cicd:build
           cd dist/base
-          bun pm pack --ignore-scripts --destination "$RUNNER_TEMP" --filename workflow-platform-proof.tgz
+          bun pm pack --ignore-scripts --filename workflow-platform-proof.tgz
+          mv workflow-platform-proof.tgz "$RUNNER_TEMP/"
       - name: Run the synthetic Classify launcher proof
         run: |
           bun install --frozen-lockfile
