@@ -94,7 +94,7 @@ test("a candidate that deletes a rule no synced skill states after it is never t
   expect(fs.readFileSync(skillFile, "utf8")).toBe(before)
 })
 
-test("a step Claude's weekly limit stopped fails as an outside failure with the reset the limit states, and the item keeps what it has", async () => {
+test("a step no subscription was free for fails as an outside failure with the reset the machine's writer gives, and the item keeps what it has", async () => {
   const { skillsRoot } = setUp(root, "limited")
   let limited = true
   const done = await runItem({

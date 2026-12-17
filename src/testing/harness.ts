@@ -77,7 +77,7 @@ export const draftText = (overrides: DraftOverrides = {}): string =>
     eval_case: { his_question: "status?", original_reply: "ran a tool", his_reaction: "reply first", state_before: ["a thread runs"], wanted: "a reply first", went_wrong: "a tool call first" },
   })
 
-/** What a fake generative call answers; "LIMITED" is the Claude weekly limit. */
+/** What a fake generative call answers; "LIMITED" is no subscription free, with the reset the machine's writer gives (`writerOn`). */
 export type FakeWrite = (call: { readonly instructions: string; readonly prompt: string }) => string
 
 /** The generative model as the tests answer it: candidate 1 makes a reply GOOD, the Opus judge passes GOOD. */
@@ -146,7 +146,7 @@ export const runItem = async (input: {
       *run(call: { readonly instructions?: string; readonly prompt: string }) {
         const output = input.write({ instructions: call.instructions ?? "", prompt: call.prompt })
         if (output === "LIMITED") {
-          const limited = new OutsideServiceUnavailable({ service: "claude", reason: "You've hit your weekly limit · resets Dec 2, 6am (UTC)", retryAt: Option.none() })
+          const limited = new OutsideServiceUnavailable({ service: "claude", reason: "You've hit your weekly limit · resets Dec 2, 6am (UTC)", retryAt: Option.some(Date.parse("2026-12-02T06:00:00Z")) })
           return yield* Effect.fail({ _tag: "AgentRunFailed", cause: limited } as never)
         }
         return { output, agent: "claude", transcript: { name: "t", ref: "t" }, stoppedAtTurnLimit: false, spend: { fresh: 3, cacheWrite: 0, cacheRead: 10, output: 5, requests: 1, costUsd: 0.01 } }
