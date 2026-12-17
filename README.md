@@ -10,9 +10,10 @@ workflow, `skillRefinementRetries`; an organization upgrading to 0.4.0 stops ins
 `workflows/` binds to the step exports in `src/index.ts`, and its process's `bpmn:documentation` is the description
 the workflow page shows at its top.
 
-A step Claude or Jev could not do (a usage limit, Jev's billing error, an overload) fails with the platform's
-`OutsideServiceUnavailable`, carrying the reset time the service stated when its message names one. The platform counts
-that run as no try, keeps the item's place in its queue and runs it again at the reset, or after its own doubling wait
+A step the machine's inference subscriptions or Jev could not do (a usage limit, Jev's billing error, an overload) fails
+with the platform's `OutsideServiceUnavailable`, carrying the time the service said it can work again: the machine's
+writer gives the reset its refusing subscription stated as `retryAt`, so this package reads no provider's words. Until
+0.6.0 it read Claude's. The platform counts that run as no try, keeps the item's place in its queue and runs it again at the reset, or after its own doubling wait
 when none was stated. A failure of the item's own still counts toward `RETRIES`. Until 0.5.0 such an item ended at
 `waitingOnService` with a `retryAt` field and Requeue due sent it back at the end of the queue; 0.5.0 removes both,
 and Requeue due sends back any item still parked there. 0.5.0 needs `@jive-sh/workflow-platform` 2.5.0, and the
@@ -30,6 +31,13 @@ Steps execute on the worker's machine. `RefinementMachine`, `FileStore`, Jev and
 machine's configuration and model calls. The organization stores task state and file references; model credentials
 stay on the machine. The agent budget starts at zero during migration.
 
+The generative steps call the machine's writer, `MachineWriter`, which the daemon running the worker supplies: the
+inference subscriptions configured on that machine, in their order. The daemon picks which one answers each call and
+skips one that is limited until its reset, so no step names a provider. Each call answers with the text, with
+`unavailable` (no subscription could do it, and until when), or with `failed` (a failure of the call's own, a try).
+`runsOn`, the order as records name it, is part of every item's inputs. Until 0.6.0 the worker ran on one Claude
+account (`WriterConfig`).
+
 `SkillFiles` reads the synced skills from skill-sync's service and installs through it (`SkillSyncServiceFilesLive`,
 0.2.0), signed in as the machine the worker runs on. Each file Install writes lands only on the version it was built on
 (the service's `ifHash`), so an edit landing between Install's read and its write is never overwritten, and Install
@@ -38,19 +46,19 @@ read the A/B cases from the machine's synced skills folder (`RefinementMachine.s
 keep their caches in `cacheRoot`.
 
 `runManagedTurn` is one worker turn for a long-lived machine. It takes every step but those on a compute resource
-(`longLivedSteps`), which the organization's launcher runs on machines of its own. No released skill-sync runs this
-version of it: `@jive-sh/skill-sync` 0.19.2 bundles this package at 0.1.1 (its `managed-runtime`), and its daemon
-runs the legacy local runner, calling that bundled `runManagedTurn` only once `jive-daemon` hands it a managed worker
-grant (`GetWorkerToken`, which `@jive-sh/jive` 0.23.0 added). A 0.1.1 worker names the steps of
-`skillRefinementRetries`, which an organization on 0.4.0 no longer installs, so its takes are refused until skill-sync
-bundles 0.4.0.
+(`longLivedSteps`), which the organization's launcher runs on machines of its own. `@jive-sh/skill-sync` bundles this
+package in its `managed-runtime` and calls `runManagedTurn` once `jive-daemon` hands it a managed worker grant
+(`GetWorkerToken`, which `@jive-sh/jive` 0.23.0 added). A worker must bundle the version the organization installs,
+since one of another version offers steps the organization does not have. From 0.6.0 `runManagedTurn` takes the
+machine's `writer` (`MachineWriter`) in place of a Claude account, so a skill-sync bundling 0.6.0 passes its ordered
+subscriptions.
 
 No step declares a compute resource yet, because a launcher machine runs the platform's compute worker, which gives a step
 only `FileStore` and `Tasks`:
 
 | Step | Kind | Needs beyond `FileStore` and `Tasks` |
 | --- | --- | --- |
-| Calibrate, Draft, A/B, Judge | agent | `AgentRunner` (the machine's Claude sign-in), Jev, the skills folder |
+| Calibrate, Draft, A/B, Judge | agent | `AgentRunner` (the machine's inference subscriptions, `MachineWriter`), Jev, the skills folder |
 | Classify | code | Jev (a TypeSafe API key), `SkillFiles`, `RefinementMachine` |
 | Choose | code | Jev, `SkillFiles`, `RefinementMachine` and its cache, the A/B cases folder |
 | Install | code | `SkillFiles` (a sign-in to skill-sync's service), `RefinementMachine`, and Jev when it rebases |

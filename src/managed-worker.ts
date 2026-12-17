@@ -9,8 +9,8 @@ import { Effect, Layer, Option } from "effect"
 import { type IMachineCache, JUDGE_BASELINES, RefinementMachine, type IRefinementMachine } from "./env"
 import { JevLive, type JevConfig } from "./jev/impl"
 import { SkillSyncServiceFilesLive, type SkillSyncServiceRequest } from "./skills/skill-sync-service"
-import { WriterLive, type WriterConfig } from "./writer/impl"
-import { Writer } from "./writer/interface"
+import { WriterLive } from "./writer/impl"
+import { Writer, type MachineWriter } from "./writer/interface"
 
 interface RunFiles {
   read(file: { readonly name: string; readonly ref: string }): Promise<Uint8Array>
@@ -27,14 +27,14 @@ const functions = {
 }
 
 /**
- * The daemon supplies its machine's model configuration and account, and its own sign-in to skill-sync's service, which
- * every step reads the skills from and Install writes them through.
+ * The daemon supplies its machine's inference subscriptions, in the order configured there (`MachineWriter`), and its own
+ * sign-in to skill-sync's service, which every step reads the skills from and Install writes them through.
  */
 export const managedWorkerServices = (input: {
   readonly machine: IRefinementMachine
   readonly skillSync: SkillSyncServiceRequest
   readonly jev: JevConfig
-  readonly writer: WriterConfig
+  readonly writer: MachineWriter
   readonly writeTranscript: RunFiles["write"]
 }) => Layer.mergeAll(
   Layer.succeed(RefinementMachine, input.machine),
@@ -157,7 +157,7 @@ export const runManagedTurn = async (input: Parameters<typeof managedWorkerTurn>
   readonly cacheRoot: string
   readonly skillSync: SkillSyncServiceRequest
   readonly jev: JevConfig
-  readonly writer: WriterConfig
+  readonly writer: MachineWriter
 }) => {
   let files: RunFiles | undefined
   return Effect.runPromise(managedWorkerTurn({
@@ -166,7 +166,7 @@ export const runManagedTurn = async (input: Parameters<typeof managedWorkerTurn>
   }).pipe(Effect.provide(managedWorkerServices({
     machine: {
       cache: folderCache(input.cacheRoot),
-      jevModel: input.jev.model, writerModel: input.writer.model,
+      jevModel: input.jev.model, writerModel: input.writer.runsOn,
       name: input.worker, now: () => Date.now() / 1000, baselines: JUDGE_BASELINES,
     },
     skillSync: input.skillSync,

@@ -1,85 +1,25 @@
 import { OutsideServiceUnavailable } from '@jive-sh/workflow-platform';
-import { Effect, Layer, Option, Schema } from 'effect';
-import { Writer, WriterError, type IWriter, type Written } from './interface';
-
-/** Claude's own words where it could not do the work: "You've hit your weekly limit · resets 6am (UTC)", a 429, a 529. */
-const CLAUDE_UNAVAILABLE = /hit your .*limit|usage limit|rate limit|overloaded/i;
-/** Claude's failure `text`: an outside one where its words say it could not do the work, else `WriterError` with `reason`. */
-export const claudeFailure = (input: { readonly text: string; readonly reason: string }): WriterError | OutsideServiceUnavailable =>
-  CLAUDE_UNAVAILABLE.test(input.text) ? new OutsideServiceUnavailable({ service: 'claude', reason: input.text.slice(0, 600), retryAt: Option.none() }) : new WriterError({ reason: input.reason });
-
-/** Which Claude account and model the calls run on, and where each call's system prompt file is written. */
-export interface WriterConfig {
-  /** The `claude` CLI to run: found where its installers put it, since the daemon runs with the service manager's PATH. */
-  readonly claudeCommand: string;
-  /** The Claude Code config folder whose sign-in the calls use (`CLAUDE_CONFIG_DIR`): it decides which account pays. */
-  readonly claudeConfigDir: string;
-  readonly model: string;
-  readonly scratch: string;
-}
-
-/** `claude -p --output-format json`'s result, the fields this module reads. */
-const ClaudeResult = Schema.Struct({
-  is_error: Schema.Boolean,
-  result: Schema.String,
-  total_cost_usd: Schema.Finite,
-  usage: Schema.Struct({
-    input_tokens: Schema.Finite,
-    cache_read_input_tokens: Schema.Finite,
-    cache_creation_input_tokens: Schema.Finite,
-    output_tokens: Schema.Finite,
-  }),
-});
-const decodeResult = Schema.decodeUnknownEffect(Schema.fromJsonString(ClaudeResult));
-
-class ClaudeCliWriter implements IWriter {
-  constructor(private readonly config: WriterConfig) {}
-
-  *write(input: { readonly system: string; readonly prompt: string }): Effect.fn.Return<Written, WriterError | OutsideServiceUnavailable> {
-    const { config } = this;
-    // The system prompt goes in a file: a skill is longer than an argument should carry.
-    // Bun's own file calls (`Bun.write` makes the folder), so no Node module is imported into the bundle the workflows are in.
-    const systemFile = `${config.scratch}/system-${Bun.hash(input.system).toString(36)}.md`;
-    yield* Effect.tryPromise({
-      try: async () => { if (!(await Bun.file(systemFile).exists())) await Bun.write(systemFile, input.system); },
-      catch: (e) => new WriterError({ reason: `the system prompt file could not be written: ${String(e)}` }),
-    });
-    const out = yield* Effect.tryPromise({
-      try: async () => {
-        const proc = Bun.spawn(
-          [config.claudeCommand, '-p', input.prompt, '--model', config.model, '--setting-sources', '', '--tools', '', '--no-session-persistence', '--output-format', 'json', '--system-prompt-file', systemFile],
-          { cwd: config.scratch, stdout: 'pipe', stderr: 'pipe', env: childEnv(config.claudeConfigDir) },
-        );
-        const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-        return { stdout, stderr, code };
-      },
-      catch: (e) => new WriterError({ reason: `claude could not start: ${String(e)}` }),
-    });
-    const parsed = yield* Effect.mapError(decodeResult(out.stdout), () => claudeFailure({ text: out.stdout + out.stderr, reason: `claude exited ${out.code}: ${(out.stdout + out.stderr).slice(0, 600)}` }));
-    if (parsed.is_error) return yield* Effect.fail(claudeFailure({ text: parsed.result, reason: `claude failed: ${parsed.result.slice(0, 600)}` }));
-    return {
-      text: parsed.result,
-      spend: {
-        model: config.model,
-        inputTokens: parsed.usage.input_tokens,
-        cacheReadTokens: parsed.usage.cache_read_input_tokens,
-        cacheWriteTokens: parsed.usage.cache_creation_input_tokens,
-        outputTokens: parsed.usage.output_tokens,
-        costUsd: parsed.total_cost_usd,
-      },
-    };
-  }
-}
-
-export const WriterLive = (config: WriterConfig) => Layer.succeed(Writer, new ClaudeCliWriter(config));
+import { Effect, Layer, Option } from 'effect';
+import { Writer, WriterError, type IWriter, type MachineWriter } from './interface';
 
 /**
- * The service's own environment with the account set, and none of the variables a running Claude Code session gives the
- * processes it starts: a call made from inside a session would otherwise act as part of it.
+ * The machine's inference subscriptions as the steps' writer. The machine picks which subscription answers each call, in
+ * the order its owner configured, and says when none could: its stated reset reaches the platform as `retryAt`, so the
+ * item keeps its place in the queue until then and the run is no try.
  */
-const childEnv = (claudeConfigDir: string): Record<string, string> => {
-  const env: Record<string, string> = {};
-  for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !k.startsWith('CLAUDE_CODE') && k !== 'CLAUDECODE') env[k] = v;
-  env["CLAUDE_CONFIG_DIR"] = claudeConfigDir;
-  return env;
-};
+export const writerOn = (machine: MachineWriter): IWriter => ({
+  *write(input) {
+    const answer = yield* Effect.tryPromise({
+      try: () => machine.write(input),
+      catch: (e) => new WriterError({ reason: `the machine's writer failed: ${e instanceof Error ? e.message : String(e)}` }),
+    });
+    if ('written' in answer) return answer.written;
+    if ('unavailable' in answer) {
+      const { service, reason, retryAt } = answer.unavailable;
+      return yield* Effect.fail(new OutsideServiceUnavailable({ service, reason, retryAt: Option.fromNullishOr(retryAt) }));
+    }
+    return yield* Effect.fail(new WriterError({ reason: answer.failed }));
+  },
+});
+
+export const WriterLive = (machine: MachineWriter) => Layer.succeed(Writer, writerOn(machine));

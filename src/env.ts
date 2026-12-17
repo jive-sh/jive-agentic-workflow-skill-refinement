@@ -17,6 +17,7 @@ export interface IMachineCache {
 export interface IRefinementMachine {
   readonly cache: IMachineCache
   readonly jevModel: string
+  /** What the generative steps run on: the machine's inference subscriptions and their models, first choice first (`MachineWriter`). */
   readonly writerModel: string
   /** The machine's name, for records. */
   readonly name: string

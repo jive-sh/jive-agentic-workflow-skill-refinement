@@ -1,9 +1,8 @@
 import { OutsideServiceUnavailable, Workflow } from "@jive-sh/workflow-platform"
 import { AgentRunner } from "./platform"
-import { Effect, Option, Result, Schema } from "effect"
-import { outsideFailureOf, RefinementMachine } from "./env"
+import { Effect, Result, Schema } from "effect"
+import { outsideFailureOf } from "./env"
 import { Jev, type JevAnswers, type JevQuestion } from "./jev/interface"
-import { resetAfter } from "./retry"
 import { type RefinementFields, refinementTask } from "./task"
 
 /** The steps' builder: it types each step's run by the services its `access` lists. */
@@ -16,21 +15,17 @@ export const errorText = (e: unknown): string => (typeof e === "string" ? e : e 
 
 /**
  * A step's run. A failure of an outside service, whichever layer wrapped it, fails the run with
- * `OutsideServiceUnavailable` and the reset the service stated (`resetAfter`), unless it named its own time: the
- * platform counts it as no try and keeps the item's place in its queue until then. Any other failure fails the run, which
- * the platform tries again a few times (`RETRIES`).
+ * `OutsideServiceUnavailable` and the time the service said it can work again (the machine's writer gives the reset its
+ * refusing subscription stated): the platform counts it as no try and keeps the item's place in its queue until then. Any
+ * other failure fails the run, which the platform tries again a few times (`RETRIES`).
  */
 export const guarded = function* <Eff extends Effect.Effect<any, any, any>, A>(body: () => Generator<Eff, A, any>) {
-  const machine = yield* RefinementMachine
   const run = Effect.gen(body)
   const result = yield* Effect.result(run)
   if (Result.isSuccess(result)) return result.success
   const outside = outsideFailureOf(result.failure)
   if (outside === undefined) return yield* Effect.fail(errorText(result.failure))
-  const statedReset = Option.map(Option.fromNullishOr(resetAfter({ message: outside.reason, at: machine.now() })), (seconds) => seconds * 1000)
-  return yield* Effect.fail(
-    new OutsideServiceUnavailable({ service: outside.service, reason: outside.reason, retryAt: Option.orElse(outside.retryAt, () => statedReset) }),
-  )
+  return yield* Effect.fail(new OutsideServiceUnavailable({ service: outside.service, reason: outside.reason, retryAt: outside.retryAt }))
 }
 
 /** One generative call, with no tools: the organization's agent runner, whose spend the worker records. */

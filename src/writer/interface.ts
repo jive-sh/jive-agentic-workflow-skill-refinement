@@ -25,10 +25,27 @@ export class WriterError extends Data.TaggedError('WriterError')<{ readonly reas
 export interface IWriter {
   /**
    * `system` is the rules the text is written under (a skill version); `prompt` the one request. Fails with
-   * `OutsideServiceUnavailable` where Claude could not do the work (a usage or rate limit, an overload), which the workflow
-   * platform counts as no try; with `WriterError` for any other failure.
+   * `OutsideServiceUnavailable` where no inference subscription could do the work (a usage or rate limit, an overload, a
+   * sign-in), which the workflow platform counts as no try; with `WriterError` for any other failure.
    */
   readonly write: (input: { readonly system: string; readonly prompt: string }) => Effect.fn.Return<Written, WriterError | OutsideServiceUnavailable>;
 }
 
 export class Writer extends Context.Service<Writer, IWriter>()('Writer') {}
+
+/** What the machine answers one call with: the text, that no subscription could do it and until when, or another failure. */
+export type MachineWritten =
+  | { readonly written: Written }
+  /** `retryAt` is when the subscription that refused said it can do the work again, in unix milliseconds; null where it named no time. */
+  | { readonly unavailable: { readonly service: string; readonly reason: string; readonly retryAt: number | null } }
+  | { readonly failed: string };
+
+/**
+ * THE MACHINE'S INFERENCE SUBSCRIPTIONS, AS THE WORKER'S STEPS CALL THEM: the daemon running the worker supplies them in the
+ * order configured on its machine, and picks which one answers each call. No step of the workflow names a provider.
+ */
+export interface MachineWriter {
+  /** What it runs on, as records name it: each subscription and its model, first choice first. An item's inputs include it. */
+  readonly runsOn: string;
+  write(input: { readonly system: string; readonly prompt: string }): Promise<MachineWritten>;
+}
