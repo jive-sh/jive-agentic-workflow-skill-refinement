@@ -2,7 +2,7 @@ import { AgentRunner, FileStore } from "./platform"
 import { Effect, Option, Schema } from "effect"
 import { actionJudgePrompt, actionPasses, ActionVerdict, casesOf, type EvalCase, judgeOf, judgeQuestions, judgeState, verdictOf } from "./evals/cases"
 import { Jev } from "./jev/interface"
-import { inputsOf, machineInputsOf } from "./requeue"
+import { inputsOf, sharedInputsOf } from "./requeue"
 import { judgeKey, readText, RefinementMachine } from "./env"
 import { askJev, decodeModelJson, guarded, JevSpend, RETRIES, step, write } from "./steps-shared"
 import { shaOf, SkillFiles } from "./skills/skill-text"
@@ -85,7 +85,7 @@ export const calibrate = step.agent({
       return {
         endState: c.usable ? ("usable" as const) : ("notUsable" as const),
         fields: {
-          round: 1, inputs: inputsOf(itemText, machineInputsOf({ machine, skillsSha: yield* (yield* SkillFiles).textSha() })), chosenCases: null, draft: null, previousWhy: null,
+          round: 1, inputs: inputsOf(itemText, sharedInputsOf({ machine, skillsSha: yield* (yield* SkillFiles).textSha() })), chosenCases: null, draft: null, previousWhy: null,
           currentText: null, ranked: null, classified: null,
         },
         note: [calibrationLine(c), spend.line].filter(Boolean).join("; "),

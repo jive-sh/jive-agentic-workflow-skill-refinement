@@ -35,8 +35,10 @@ The generative steps call the machine's writer, `MachineWriter`, which the daemo
 inference subscriptions configured on that machine, in their order. The daemon picks which one answers each call and
 skips one that is limited until its reset, so no step names a provider. Each call answers with the text, with
 `unavailable` (no subscription could do it, and until when), or with `failed` (a failure of the call's own, a try).
-`runsOn`, the order as records name it, is part of every item's inputs. Until 0.6.0 the worker ran on one Claude
-account (`WriterConfig`).
+`runsOn`, the order as records name it, keys the judge's calibration on that machine. An item's inputs leave it out
+(`sharedInputsOf`): each machine configures its own order and the queue is shared, so in 0.6.0, which put it in, a
+machine whose order differed from the one an item ran on sent the item back on every timer turn it took. Until 0.6.0
+the worker ran on one Claude account (`WriterConfig`).
 
 `SkillFiles` reads the synced skills from skill-sync's service and installs through it (`SkillSyncServiceFilesLive`,
 0.2.0), signed in as the machine the worker runs on. Each file Install writes lands only on the version it was built on

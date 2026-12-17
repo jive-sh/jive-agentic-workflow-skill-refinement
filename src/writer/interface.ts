@@ -45,7 +45,10 @@ export type MachineWritten =
  * order configured on its machine, and picks which one answers each call. No step of the workflow names a provider.
  */
 export interface MachineWriter {
-  /** What it runs on, as records name it: each subscription and its model, first choice first. An item's inputs include it. */
+  /**
+   * What it runs on, as records name it: each subscription and its model, first choice first. The judge's calibration on
+   * that machine is keyed by it; an item's inputs leave it out.
+   */
   readonly runsOn: string;
   write(input: { readonly system: string; readonly prompt: string }): Promise<MachineWritten>;
 }

@@ -5,16 +5,21 @@ import { RefinementMachine, readText } from "./env"
 import { judgeVersion } from "./evals/cases"
 import { shaOf, SkillFiles } from "./skills/skill-text"
 
-/** Everything an item runs on beyond its text, on this machine: the skills' text, Draft's and the judge's versions and the models. */
-export const machineInputsOf = (input: { readonly machine: { readonly jevModel: string; readonly writerModel: string }; readonly skillsSha: string }): string =>
-  JSON.stringify({ judge: judgeVersion(), draft: draftVersion(), skills: input.skillsSha, jev: input.machine.jevModel, writer: input.machine.writerModel })
+/**
+ * Everything an item runs on beyond its text that every machine computes the same: the skills' text, Draft's and the
+ * judge's versions and Jev's model. The machine's inference subscriptions are left out: each machine configures its own
+ * order and the queue is shared, so with them in (0.6.0), a machine whose order differed from the one an item ran on sent
+ * the item back on every turn of the timer it took, and the item ran again for nothing.
+ */
+export const sharedInputsOf = (input: { readonly machine: { readonly jevModel: string }; readonly skillsSha: string }): string =>
+  JSON.stringify({ judge: judgeVersion(), draft: draftVersion(), skills: input.skillsSha, jev: input.machine.jevModel })
 
 /** An item's inputs: its own text and everything beyond it. */
-export const inputsOf = (itemText: string, machineInputs: string): string => shaOf(`${itemText}\n${machineInputs}`)
+export const inputsOf = (itemText: string, sharedInputs: string): string => shaOf(`${itemText}\n${sharedInputs}`)
 
-/** Why a parked item runs again, if it does: what it ran on changed (its text, a skill, Draft, the judge or a model). Pure. */
+/** Why a parked item runs again, if it does: what it ran on changed (its text, a skill, Draft, the judge or Jev's model). Pure. */
 export const rerunOf = (input: { readonly inputs: string | null; readonly currentInputs: string }): string | undefined =>
-  input.inputs !== null && input.inputs !== input.currentInputs ? "what it ran on changed: its text, a skill, Draft, the judge or a model" : undefined
+  input.inputs !== null && input.inputs !== input.currentInputs ? "what it ran on changed: its text, a skill, Draft, the judge or Jev's model" : undefined
 
 /**
  * The fields of the task each turn of the 5-minute timer starts (`jive:turn` in the diagram): a turn carries no feedback
@@ -46,7 +51,7 @@ export const requeueDue = step.code({
     const tasks = yield* Tasks
     const files = yield* SkillFiles
     if (!(yield* files.syncedUp())) return { endState: "checked" as const, note: "this machine's skills aren't up to date with the synced list; nothing is compared" }
-    const machineInputs = machineInputsOf({ machine, skillsSha: yield* files.textSha() })
+    const sharedInputs = sharedInputsOf({ machine, skillsSha: yield* files.textSha() })
     const others: Array<{ readonly workflow: string; readonly taskId: string; readonly note: string; readonly requeue: { readonly event: string } }> = []
     const seen: Array<string> = []
     const sendBack = (taskId: string, why: string) => {
@@ -56,7 +61,7 @@ export const requeueDue = step.code({
     for (const end of PARKED) {
       for (const parked of yield* tasks.find({ workflow: "skillRefinement", at: { end }, limit: 200 })) {
         const fields = parked.fields as { readonly inputs?: string | null }
-        const why = rerunOf({ inputs: fields.inputs ?? null, currentInputs: inputsOf(yield* readText(parked.files, "item.md"), machineInputs) })
+        const why = rerunOf({ inputs: fields.inputs ?? null, currentInputs: inputsOf(yield* readText(parked.files, "item.md"), sharedInputs) })
         if (why !== undefined) sendBack(parked.taskId, why)
       }
     }
