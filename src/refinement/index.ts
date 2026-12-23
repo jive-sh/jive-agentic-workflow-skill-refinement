@@ -327,21 +327,27 @@ export const meetsActionBar = ({ rejected, total, expected, baseline }: {
 }) => total > 0 && baseline > 0 && rejected * baseline >= expected * total;
 
 export const steps = {
-  PICK: { name: 'Pick', runs: 'deterministic', description: 'Takes the head of the intake queue.', success: Schema.Option(Schema.String), subject: (o: Option.Option<string>) => Option.getOrNull(o), picked: Option.isSome },
-  CALIBRATE: { name: 'Calibrate judge', runs: 'agentic', shared: true, description: 'Once per judge version: Jev grades the original reply cases and the Opus judge the action originals; a judge below its baseline is not used.', success: Calibration, reason: (c: typeof Calibration.Type) => calibrationLine(c) },
-  CLASSIFY: { name: 'Classify', runs: 'agentic', description: 'Jev names the skill section the item is about, and whether it is new, a repeat or a correction.', success: Classified, reason: (c: typeof Classified.Type) => `${c.section} (${c.kind})` },
-  DRAFT: { name: 'Draft', runs: 'agentic', description: 'The generative model drafts candidate changes to any synced skill, a new or deleted skill and example files included, from the skills, their example names and the item.', success: Drafted, reason: (d: typeof Drafted.Type) => `${d.candidates.filter((c) => c.applies).length} of ${d.candidates.length} candidates apply` },
-  CHOOSE: { name: 'Choose examples', runs: 'agentic', description: 'Reads the section each A/B case records as its owner (Jev places a case with none, or whose section is gone, and writes it back); the cases the changed sections own are tested.', success: Chosen, reason: (c: typeof Chosen.Type) => `${c.cases.length} of ${c.considered} cases${(c.placed ?? 0) === 0 ? '' : `, ${c.placed} placed by Jev`}` },
-  RETIRE: { name: 'Retire cases', runs: 'agentic', description: 'Jev answers, for each chosen case, whether the item\'s own words contradict what it expects; each one they do is moved to the retired cases and not tested.', success: Retired, reason: (r: typeof Retired.Type) => `${r.retired.length} of ${r.retired.length + r.kept.length} cases retired` },
-  AB: { name: 'A/B', runs: 'agentic', description: 'The generative model writes each chosen case under the current text and each candidate.', success: Replies, reason: (r: typeof Replies.Type) => `${r.replies} replies, $${r.costUsd.toFixed(2)}` },
-  JUDGE: { name: 'Judge', runs: 'agentic', description: 'Each reply is judged by its case kind\'s judge (an action case by the Opus judge, a reply case by Jev), and the candidates are ranked.', success: Ranked, reason: (r: typeof Ranked.Type) => r.why },
-  INSTALL: { name: 'Install', runs: 'agentic', description: 'Writes the winner to the synced skills, rebased on any edit made since Draft (Jev re-checks a rebased change for deleted rules), and checks that the synced list shows each skill it wrote.', success: InstalledChange, reason: (i: typeof InstalledChange.Type) => i.syncListLine },
+  PICK: { name: 'Pick', runs: 'deterministic', description: 'Take the next feedback item from the queue.', success: Schema.Option(Schema.String), subject: (o: Option.Option<string>) => Option.getOrNull(o), picked: Option.isSome },
+  CALIBRATE: { name: 'Calibrate judge', runs: 'agentic', shared: true, description: 'Check whether the judges agree with past feedback often enough to grade new replies.', success: Calibration, reason: (c: typeof Calibration.Type) => calibrationLine(c) },
+  CLASSIFY: { name: 'Classify', runs: 'agentic', description: 'Identify the affected skill section and whether the feedback is new, repeated or a correction.', success: Classified, reason: (c: typeof Classified.Type) => `${c.section} (${c.kind})` },
+  DRAFT: { name: 'Draft', runs: 'agentic', description: 'The agent proposes changes to skill instructions and examples based on the feedback.', success: Drafted, reason: (d: typeof Drafted.Type) => `${d.candidates.filter((c) => c.applies).length} of ${d.candidates.length} candidates apply` },
+  CHOOSE: { name: 'Choose examples', runs: 'agentic', description: 'Select the examples that test each section the proposed edits would change.', success: Chosen, reason: (c: typeof Chosen.Type) => `${c.cases.length} of ${c.considered} cases${(c.placed ?? 0) === 0 ? '' : `, ${c.placed} placed by Jev`}` },
+  RETIRE: { name: 'Retire cases', runs: 'agentic', description: 'Archive examples that contradict the new feedback and exclude them from testing.', success: Retired, reason: (r: typeof Retired.Type) => `${r.retired.length} of ${r.retired.length + r.kept.length} cases retired` },
+  AB: { name: 'A/B', runs: 'agentic', description: 'Write replies to the same examples using the current instructions and each proposed edit.', success: Replies, reason: (r: typeof Replies.Type) => `${r.replies} replies, $${r.costUsd.toFixed(2)}` },
+  JUDGE: { name: 'Judge', runs: 'agentic', description: 'Compare the replies and reject edits that make an example worse.', success: Ranked, reason: (r: typeof Ranked.Type) => r.why },
+  INSTALL: { name: 'Install', runs: 'agentic', description: 'Apply the winning edits, preserve unrelated changes and verify that every updated skill synced.', success: InstalledChange, reason: (i: typeof InstalledChange.Type) => i.syncListLine },
 } as const;
+/** Display text is independent of the activity names persisted in existing SQLite runs. */
+export const titles = {
+  PICK: steps.PICK.name, CALIBRATE: steps.CALIBRATE.name, CLASSIFY: steps.CLASSIFY.name,
+  DRAFT: "Propose skill edits", CHOOSE: steps.CHOOSE.name, RETIRE: steps.RETIRE.name,
+  AB: steps.AB.name, JUDGE: steps.JUDGE.name, INSTALL: steps.INSTALL.name,
+} as const
 export const activityOf = <J, M>({jev, models}: {readonly jev: J; readonly models: readonly M[]}) => ({
   PICK: { inputs: [{id:'enqueue', name:'enqueue'}, {id:'event', name:'event', resource:'workflow',eventTypes:['feedback']}], question: 'Is feedback available?' },
   CALIBRATE: { classifiers: [jev], question: 'Is the judge calibrated?' },
   CLASSIFY: { classifiers: [jev] },
-  DRAFT: { models, question: 'Which candidates apply?' },
+  DRAFT: { title: titles.DRAFT, models, question: 'Which edits can be tested?' },
   CHOOSE: { classifiers: [jev], effects: [action('evaluation case', 'assign section')] },
   RETIRE: { classifiers: [jev], effects: [action('evaluation case', 'retire')] },
   AB: { models },
@@ -675,10 +681,16 @@ export const refinementSteps = <R,E extends {readonly reason: string},F,I>(deps:
     if (winner === undefined) return yield* Effect.fail(`Draft wrote no candidate ${input.winner}`);
     // Chosen once, so a retry rewrites this case instead of taking the next free number.
     const retiredFolder = retiredCasesFolder(deps.folders);
-    const caseFile = deps.checkpoint?.caseFile ?? nextCaseFile(yield* caseNames(deps.folders));
+    const names = yield* caseNames(deps.folders);
+    let caseFile = deps.checkpoint?.caseFile ?? nextCaseFile(names);
+    if (names.includes(caseFile)) {
+      // Another item may have claimed the next number while this one waited for a worker.
+      const own = (yield* readCases(evalCasesFolder(deps.folders))).find(c => c.feedbackItem === input.item);
+      caseFile = own === undefined ? nextCaseFile(names) : own.id + '.json';
+    }
     // The case records where Classify placed its item, so Choose examples reads its owner on every machine without asking Jev.
     const section: CaseSection = { skill: input.classified.skill, label: input.classified.section, by: 'Classify', confidence: input.classified.sectionConfidence };
-    const evalCase = { ...itemCase(reply, caseFile.replace(/\.json$/, '')), section };
+    const evalCase = { ...itemCase(reply, caseFile.replace(/\.json$/, '')), feedbackItem: input.item, section };
     const deletesPrimary = (winner.deleted_skills ?? []).includes(input.drafted.skill);
     const installed = yield* Effect.mapError(installCandidate({
       checkpoint: deps.checkpoint, primary: input.drafted.skill, historySkill: deletesPrimary ? OWNING_SKILL : input.drafted.skill,

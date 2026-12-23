@@ -3,7 +3,8 @@
  * install writes there, each file only on the version it was built on (`ifHash`), so the step that installs needs no
  * skills folder and no particular machine. Every machine's skill-sync daemon then pulls what was installed.
  */
-import { Effect, Equal, Layer, Schema } from 'effect';
+import { OutsideServiceUnavailable } from '@jive-sh/workflow-platform';
+import { Effect, Equal, Layer, Option, Schema } from 'effect';
 import { type CaseFile, type Installed, isSkillName, type ISkillFiles, type ListedSkill, sectionsOf, shaOf, SkillChangedError, SkillFiles, SkillFilesError, type SkillSection, skillsTextShaOf, type SkillText, syncedEditOf, UNDELETABLE_SKILLS, words } from './skill-text';
 
 /**
@@ -33,6 +34,15 @@ const READS_AT_ONCE = 8;
 const HISTORY_TRIES = 3;
 
 const failure = (what: string) => (cause: unknown) => new SkillFilesError({ reason: `${what}: ${cause instanceof Error ? cause.message : String(cause)}` });
+
+const unavailable = (reason:string) => new SkillFilesError({
+  reason, cause: new OutsideServiceUnavailable({service:"skill-sync", reason, retryAt:Option.none()}),
+});
+const transport = (what:string) => (cause:unknown) => unavailable(failure(what)(cause).reason);
+const httpFailure = (what:string, status:number) => {
+  const reason = `${what}: skill-sync's service answered HTTP ${status}`;
+  return status === 408 || status === 429 || status >= 500 ? unavailable(reason) : new SkillFilesError({reason});
+};
 
 type Install = Parameters<ISkillFiles['install']>[0];
 type FileIndex = ReadonlyMap<string, string>;
@@ -193,6 +203,12 @@ export abstract class IndexedSkillFiles implements ISkillFiles {
       ...(input.evalCase === undefined ? [] : [{ path: CASES + input.evalCase.file, text: input.evalCase.json, what: `A/B case ${input.evalCase.file}` }]),
     ];
     const examples = input.examples.map((e) => ({ ...e, path: exampleFile(e) }));
+    for (const {path, onSha, text} of examples) {
+      const current = index.get(path) ?? null;
+      if (onSha !== undefined && current !== onSha && current !== (text === null ? null : shaOf(text))) {
+        return yield* refused(`example ${path} changed after the winner was chosen`);
+      }
+    }
     const paths = [...own, ...examples].map((file) => file.path);
     if (paths.length !== new Set(paths).size) return yield* refused('a file may only be written once per install');
     for (const file of own) {
@@ -282,9 +298,9 @@ class SkillSyncServiceFiles extends IndexedSkillFiles {
   constructor(private readonly request: SkillSyncServiceRequest) { super(); }
 
   private *getJson<S extends Schema.Top>(what: string, path: string, schema: S): Effect.fn.Return<S['Type'], SkillFilesError, S['DecodingServices']> {
-    const response = yield* Effect.tryPromise({ try: () => this.request(path), catch: failure(what) });
-    if (!response.ok) return yield* Effect.fail(new SkillFilesError({ reason: `${what}: skill-sync's service answered HTTP ${response.status}` }));
-    const body = yield* Effect.tryPromise({ try: () => response.json(), catch: failure(what) });
+    const response = yield* Effect.tryPromise({ try: () => this.request(path), catch: transport(what) });
+    if (!response.ok) return yield* Effect.fail(httpFailure(what, response.status));
+    const body = yield* Effect.tryPromise({ try: () => response.json(), catch: transport(what) });
     return yield* Effect.mapError(Schema.decodeUnknownEffect(schema)(body), failure(what));
   }
 
@@ -309,9 +325,9 @@ class SkillSyncServiceFiles extends IndexedSkillFiles {
 
   protected *content(path: string, hash: string): Effect.fn.Return<string, SkillFilesError> {
     const what = `${path} could not be read`;
-    const response = yield* Effect.tryPromise({ try: () => this.request(`/content/${hash}`), catch: failure(what) });
-    if (!response.ok) return yield* Effect.fail(new SkillFilesError({ reason: `${what}: skill-sync's service answered HTTP ${response.status}` }));
-    return yield* Effect.tryPromise({ try: () => response.text(), catch: failure(what) });
+    const response = yield* Effect.tryPromise({ try: () => this.request(`/content/${hash}`), catch: transport(what) });
+    if (!response.ok) return yield* Effect.fail(httpFailure(what, response.status));
+    return yield* Effect.tryPromise({ try: () => response.text(), catch: transport(what) });
   }
 
   /**
@@ -327,20 +343,20 @@ class SkillSyncServiceFiles extends IndexedSkillFiles {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ path: input.path, editedAt: Date.now(), hash, content: input.text === null ? null : Buffer.from(input.text).toString('base64'), ifHash: input.ifHash }),
       }),
-      catch: failure(what),
+      catch: transport(what),
     });
     if (response.status === 409) {
       const refused = yield* Effect.mapError(Effect.flatMap(Effect.tryPromise(() => response.json()), Schema.decodeUnknownEffect(Refused)), failure(what));
       return refused.currentHash === hash;
     }
-    if (!response.ok) return yield* Effect.fail(new SkillFilesError({ reason: `${what}: skill-sync's service answered HTTP ${response.status}` }));
+    if (!response.ok) return yield* Effect.fail(httpFailure(what, response.status));
     return true;
   }
 
   protected *addSkill(skill: string): Effect.fn.Return<void, SkillFilesError> {
     const what = `skill ${skill} could not be put on the synced list`;
-    const response = yield* Effect.tryPromise({ try: () => this.request(`/skills/${encodeURIComponent(skill)}`, { method: 'PUT' }), catch: failure(what) });
-    if (!response.ok) return yield* Effect.fail(new SkillFilesError({ reason: `${what}: skill-sync's service answered HTTP ${response.status}` }));
+    const response = yield* Effect.tryPromise({ try: () => this.request(`/skills/${encodeURIComponent(skill)}`, { method: 'PUT' }), catch: transport(what) });
+    if (!response.ok) return yield* Effect.fail(httpFailure(what, response.status));
   }
 
   /** The service is where the change landed, so it is synced once written: this only checks no later edit replaced it. */

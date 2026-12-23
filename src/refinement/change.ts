@@ -219,6 +219,7 @@ export const systemKey = (skills: ReadonlyArray<{ readonly skill: string; readon
  * write succeeded but the worker lost the response, reuse its exact checked base. */
 export const InstallCheckpoint = Schema.Struct({
   at: Schema.Finite, caseFile: Schema.String,
+  exampleSources: Schema.Array(Schema.Struct({skill:Schema.String, name:Schema.String, sha:Schema.NullOr(Schema.String)})),
   sources: Schema.Array(Schema.Struct({
     skill: Schema.String, text: Schema.NullOr(Schema.String), afterSha: Schema.NullOr(Schema.String),
     examples: Schema.Array(Schema.String),
@@ -385,7 +386,10 @@ const installCandidate = (input: {
         edited: [...change.edited].map(([skill, newText]) => ({ skill, onSha: now.texts.get(skill)!.sha, newText })),
         created: [...change.created].filter(([skill]) => !now.texts.has(skill)).map(([skill, text]) => ({ skill, text })),
         deleted: [...change.deleted].map((skill) => ({ skill, onSha: now.texts.get(skill)!.sha })),
-        examples: change.examples,
+        examples: change.examples.map(example => {
+          const source = input.checkpoint?.exampleSources.find(s => s.skill === example.skill && s.name === example.name)
+          return source ? {...example, onSha:source.sha} : example
+        }),
         history: input.history,
         example: input.example,
         evalCase: input.evalCase,
@@ -396,11 +400,11 @@ const installCandidate = (input: {
     }));
     if (Result.isFailure(attempt)) {
       if (attempt.failure._tag === 'SkillChangedError' && tries < INSTALL_TRIES) continue;
-      return yield* Effect.fail(attempt.failure.reason);
+      return yield* Effect.fail(attempt.failure.cause === undefined ? attempt.failure.reason : attempt.failure);
     }
     const { installed, lines } = attempt.success;
     for (const m of input.candidate.merged_cases ?? []) {
-      yield* Effect.mapError(retireCase({ folder: input.cases.folder, retiredFolder: input.cases.retiredFolder, id: m.case, retired: { by: input.cases.by, at: new Date().toISOString(), quote: '', contradicts: 1, duplicateOf: m.into } }), (e) => e.reason);
+      yield* Effect.mapError(retireCase({ folder: input.cases.folder, retiredFolder: input.cases.retiredFolder, id: m.case, retired: { by: input.cases.by, at: new Date().toISOString(), quote: '', contradicts: 1, duplicateOf: m.into } }), (e) => "cause" in e && e.cause !== undefined ? e : e.reason);
     }
     return {
       record: {

@@ -60,7 +60,8 @@ export const checkpointFor = (primary: string, draft: DraftReply, winner: number
   const change = changeOf({now, primary, candidate})
   if (Result.isFailure(change)) return undefined
   const {edited, created, deleted, examples} = change.success
-  const caseFile = nextCaseFile(yield* (yield* SkillFiles).caseNames())
+  const files = yield* SkillFiles
+  const caseFile = nextCaseFile(yield* files.caseNames())
   for (const [skill, newText] of [...edited, ...created]) {
     const why = refusalOf({skill, beforeBytes: Buffer.byteLength(now.texts.get(skill)?.text ?? ""), newText,
       history:draft.history, example:draft.example, caseFile})
@@ -72,6 +73,10 @@ export const checkpointFor = (primary: string, draft: DraftReply, winner: number
   }
   return {
     at: Date.now(), caseFile,
+    exampleSources: yield* Effect.forEach(examples, ({skill,name}) => Effect.gen(function* () {
+      const sha = now.examples.get(skill)?.has(name) ? shaOf(yield* files.exampleText({skill,name})) : null
+      return {skill,name,sha}
+    })),
     sources: [...new Set([...edited.keys(), ...deleted, ...created.keys(), ...examples.map(e => e.skill)])].map(skill => ({
       skill, text: now.texts.get(skill)?.text ?? null,
       afterSha: deleted.has(skill) ? null : shaOf(edited.get(skill) ?? created.get(skill) ?? now.texts.get(skill)!.text),

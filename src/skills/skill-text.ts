@@ -44,6 +44,7 @@ export interface NewSkill {
 
 /** One example file a change writes (new, rewritten, or the one several are merged into), or deletes (`text` null). */
 export interface ExampleChange {
+  readonly onSha?: string | null;
   readonly skill: string;
   readonly name: string;
   readonly text: string | null;
@@ -83,7 +84,7 @@ export interface Installed {
   readonly files: ReadonlyArray<string>;
 }
 
-export class SkillFilesError extends Data.TaggedError('SkillFilesError')<{ readonly reason: string }> {}
+export class SkillFilesError extends Data.TaggedError('SkillFilesError')<{ readonly reason: string; readonly cause?: unknown }> {}
 
 /**
  * The skill's text is no longer the text a change was built on: an edit made here, or pulled from another machine, landed

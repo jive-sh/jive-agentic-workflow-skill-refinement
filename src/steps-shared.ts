@@ -10,7 +10,7 @@ export const step = Workflow.stepsOf(refinementTask)
 /** How a run that keeps failing for a reason of its own is tried again before it parks at `failed`. */
 export const RETRIES = { limit: 2, delayMs: 60_000, giveUp: "failed" as const }
 
-export const errorText = (e: unknown): string => (typeof e === "string" ? e : e instanceof Error ? e.message : JSON.stringify(e))
+export const errorText = (e: unknown): string => (typeof e === "string" ? e : e instanceof Error && e.message ? e.message : typeof e === "object" && e && "reason" in e ? String(e.reason) : JSON.stringify(e))
 
 /**
  * A step's run. A failure of an outside service, whichever layer wrapped it, fails the run with

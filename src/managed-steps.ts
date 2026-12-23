@@ -5,7 +5,7 @@ import { checkpointFor, winnerOf } from "./install"
 import { Jev } from "./jev/interface"
 import { managedHost } from "./managed-host"
 import { AgentRunner, FileStore } from "./platform"
-import { activityOf, DraftReply, steps, type Activities, type StepKey, type StepOutput } from "./refinement"
+import { activityOf, DraftReply, steps, titles, type Activities, type StepKey, type StepOutput } from "./refinement"
 import { InstallCheckpoint } from "./refinement/change"
 import { inputsOf, sharedInputsOf } from "./requeue"
 import { shaOf, SkillFiles } from "./skills/skill-text"
@@ -132,7 +132,7 @@ const display = activityOf({jev, models:[]})
 const description = (key:StepKey) => {
   const activity = display[key]
   return {
-    title: steps[key].name, description: steps[key].description,
+    title: titles[key], description: steps[key].description,
     ...("question" in activity && {question: activity.question}),
     ...("effects" in activity && {effects: activity.effects}),
   }

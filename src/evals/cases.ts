@@ -17,6 +17,7 @@ export type CaseSection = typeof CaseSection.Type;
 
 export const EvalCase = Schema.Struct({
   id: Schema.String,
+  feedbackItem: Schema.optionalKey(Schema.String),
   kind: Schema.optionalKey(Schema.Literals(['good', 'action'])),
   his_question: Schema.String,
   original_reply: Schema.String,

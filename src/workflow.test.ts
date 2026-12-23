@@ -20,6 +20,7 @@ test("activity distinguishes feedback, requeues and timer turns without changing
     expect(activity.steps.find(step => step.id === id)).toMatchObject({ kind: "decision", models: [jev] })
     expect(skillRefinement.graph.steps.find(step => step.id === id)?.kind).toBe("code")
   }
+  expect(activity.steps.find(step => step.id === "draft")?.title).toBe("Propose skill edits")
   expect(activity.steps.find(step => step.id === "judge")?.kind).toBe("agent")
   expect(activity.steps.find(step => step.id === "requeueDue")?.effects).toEqual([{ op: "enqueue", target: skillRefinement.name }])
   expect(activity.edges.find(edge => edge.from === "judge" && edge.to === "draft")?.guard).toBe("Try another draft")
@@ -258,4 +259,45 @@ test("a missing handover file blocks the draft before any writer sees incomplete
   expect(result.at).toBe("draft")
   expect(String(result.failure)).toContain("earlier-tries.md")
   expect(calls).not.toContain("draft")
+})
+
+test("a temporary Skill Sync outage leaves the item retryable with the service's reason", async () => {
+  const {skillsRoot} = setUp(root, "unavailable-skill-sync")
+  const done = await runItem({skillsRoot, write:fakeWrite(), skillFiles:SkillSyncServiceFilesLive({
+    request: async () => new Response("busy", {status:503}),
+  })})
+  expect(done.failure).toBeInstanceOf(OutsideServiceUnavailable)
+  expect(done.failure).toMatchObject({service:"skill-sync", reason:expect.stringContaining("HTTP 503")})
+})
+
+test("a concurrent edit to a candidate's example survives the installer's outer retry", async () => {
+  const {skillsRoot} = setUp(root, "example-race")
+  const service = fakeSkillSyncService({skillsRoot})
+  const example = "agentic-collaboration/examples/existing.md"
+  service.edit(example, "original")
+  const done = await runItem({
+    skillsRoot, skillFiles:SkillSyncServiceFilesLive({request:service.request}),
+    write:call => {
+      if (!call.prompt.includes('Return only JSON: {"candidates"')) return fakeWrite()(call)
+      const draft = JSON.parse(draftText())
+      draft.candidates[0].examples = [{skill:"agentic-collaboration", name:"existing.md", text:"the draft"}]
+      return JSON.stringify(draft)
+    },
+    before: step => { if (step === "install") service.beforeNextWrite(() => service.edit(example, "newer edit")) },
+  })
+  expect(String(done.failure)).toContain("changed after the winner was chosen")
+  expect(service.text(example)).toBe("newer edit")
+})
+
+test("another item taking the next case number never overwrites it or strands the winner", async () => {
+  const {skillsRoot} = setUp(root, "case-race")
+  const service = fakeSkillSyncService({skillsRoot})
+  const other = service.text("agentic-collaboration/evals/cases/case-02.json")!.replace("case-02","case-03")
+  const done = await runItem({
+    skillsRoot, skillFiles:SkillSyncServiceFilesLive({request:service.request}), write:fakeWrite(),
+    before: step => { if (step === "install") service.edit("agentic-collaboration/evals/cases/case-03.json",other) },
+  })
+  expect(done.end).toBe("installed")
+  expect(service.text("agentic-collaboration/evals/cases/case-03.json")).toBe(other)
+  expect(service.text("agentic-collaboration/evals/cases/case-04.json")).toContain(done.fields.item)
 })
