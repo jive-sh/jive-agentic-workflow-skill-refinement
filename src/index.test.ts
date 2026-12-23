@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
 import { problemsOf } from "@jive-sh/workflow-platform";
 import { Schema } from "effect";
-import { calibrate, classify, draft, choose, ab, judge, install, requeueDue, refinementTask, skillRefinement } from "./index";
+import { refinement, calibrate, classify, draft, choose, retire, ab, judge, install, requeueDue, refinementTask, skillRefinement } from "./index";
 import { skillRefinement as compiled } from "./generated/skillRefinement";
 
 test("every step gives up at failed after its own failures, and has no end of its own for an outside service's", () => {
-  for (const s of [calibrate, classify, draft, choose, ab, judge, install]) {
+  for (const s of [calibrate, classify, draft, choose, retire, ab, judge, install]) {
     expect(s.endStates).not.toContain("waitingOnService");
     expect(s.endStates).toContain("failed");
     expect(s.retries?.giveUp).toBe("failed");
@@ -13,7 +13,7 @@ test("every step gives up at failed after its own failures, and has no end of it
 });
 
 test("only steps that write or judge text with a model take the agent budget", () => {
-  const agents = [calibrate, classify, draft, choose, ab, judge, install].filter((s) => s.kind === "agent").map((s) => s === calibrate ? "calibrate" : s === draft ? "draft" : s === ab ? "ab" : "judge");
+  const agents = [calibrate, classify, draft, choose, retire, ab, judge, install].filter((s) => s.kind === "agent").map((s) => s === calibrate ? "calibrate" : s === draft ? "draft" : s === ab ? "ab" : "judge");
   expect(agents.sort()).toEqual(["ab", "calibrate", "draft", "judge"]);
 });
 
@@ -49,3 +49,11 @@ test("a timer's turn task carries no item, while a feedback task without its ite
 test("the workflow's description, from its diagram's process documentation, is in its graph for the top of its page", () => {
   expect(compiled.graph.description).toStartWith("One feedback item becomes a tested change to the synced skills.");
 });
+
+test("the direct managed transitions match the local activity graph, including rounds that need no new examples", () => {
+  const names = new Map(Object.entries(refinement.steps).map(([id, step]) => [step.name as string, id.toLowerCase()]))
+  const edges = refinement.graph({RUN_STARTS:"start", RUN_ENDS:"end", A_STEP_FAILS:"failure"})
+  const local = edges.flatMap(({from,to}) => names.has(from) && names.has(to) && from !== "Pick" ? [names.get(from) + " -> " + names.get(to)] : [])
+  const managed = compiled.graph.lines.flatMap(({from,to}) => "step" in from && "step" in to ? [from.step + " -> " + to.step] : [])
+  expect(managed.sort()).toEqual(local.sort())
+})

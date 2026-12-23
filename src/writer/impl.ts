@@ -1,5 +1,5 @@
 import { OutsideServiceUnavailable } from '@jive-sh/workflow-platform';
-import { Effect, Layer, Option } from 'effect';
+import { Context, Effect, Layer, Option } from 'effect';
 import { Writer, WriterError, type IWriter, type MachineWriter } from './interface';
 
 /**
@@ -23,3 +23,6 @@ export const writerOn = (machine: MachineWriter): IWriter => ({
 });
 
 export const WriterLive = (machine: MachineWriter) => Layer.succeed(Writer, writerOn(machine));
+
+/** An entire comparison or judge batch uses one subscription, and still goes through AgentRunner for transcripts and usage. */
+export class SelectedWriter extends Context.Service<SelectedWriter, IWriter>()("Refinement/SelectedWriter") {}

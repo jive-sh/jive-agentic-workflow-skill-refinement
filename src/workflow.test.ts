@@ -1,3 +1,5 @@
+import { fakeSkillSyncService } from "./testing/fake-skill-sync-service"
+import { SkillSyncServiceFilesLive } from "./skills/skill-sync-service"
 /** One feedback item through the whole workflow, on fakes of the services its steps declare. */
 import { afterAll, expect, test } from "bun:test"
 import { activityOfGraph, jev, OutsideServiceUnavailable } from "@jive-sh/workflow-platform"
@@ -14,7 +16,7 @@ test("activity distinguishes feedback, requeues and timer turns without changing
   expect(activity.inputs).toContainEqual(expect.objectContaining({ name: "event", resource: "skill-sync", eventTypes: ["feedback"] }))
   expect(activity.inputs).toContainEqual(expect.objectContaining({ id: "request", name: "enqueue" }))
   expect(activity.inputs).toContainEqual(expect.objectContaining({ name: "timer", schedule: "Every 5 minutes" }))
-  for (const id of ["classify", "choose"]) {
+  for (const id of ["classify", "choose", "retire", "install"]) {
     expect(activity.steps.find(step => step.id === id)).toMatchObject({ kind: "decision", models: [jev] })
     expect(skillRefinement.graph.steps.find(step => step.id === id)?.kind).toBe("code")
   }
@@ -28,8 +30,10 @@ test("one item is classified, drafted, A/B tested, judged and installed, its rec
   const { skillsRoot, skillFile, skillDir } = setUp(root, "installs")
   const calls: string[] = []
   const done = await runItem({ skillsRoot, write: fakeWrite(calls) })
-  expect(done.trace).toEqual(["calibrate", "classify", "draft", "choose", "ab", "judge", "install"])
+  expect(done.trace).toEqual(["calibrate", "classify", "draft", "choose", "retire", "ab", "judge", "install"])
   expect(done.end).toBe("installed")
+  const receipt = done.files.find(f => f.name === "installed.json")!
+  expect(JSON.parse(done.store.get(receipt.ref)!)).toMatchObject({skills:["agentic-collaboration"], authorizations:[], at:expect.any(String)})
   const skill = fs.readFileSync(skillFile, "utf8")
   expect(skill).toContain(BETTER)
   expect(fs.readFileSync(path.join(skillDir, "history.md"), "utf8")).toContain('"reply first"')
@@ -82,7 +86,7 @@ test("with no winner, Draft writes again from why each reply failed, on the same
   }
   const done = await runItem({ skillsRoot, write })
   expect(done.end).toBe("installed")
-  expect(done.trace).toEqual(["calibrate", "classify", "draft", "choose", "ab", "judge", "draft", "choose", "ab", "judge", "install"])
+  expect(done.trace).toEqual(["calibrate", "classify", "draft", "choose", "retire", "ab", "judge", "draft", "ab", "judge", "install"])
   expect(prompts[1]).toContain("Why none of them won")
   expect(prompts[1]).toContain("a tool call first")
   // Round 2 writes only its own candidate; the current text's replies and verdicts come from round 1.
@@ -188,4 +192,70 @@ test("an item's draft or verdict file that isn't the one its steps recorded inst
     expect(String(done.failure)).toContain("isn't the one")
     expect(fs.readFileSync(skillFile, "utf8")).toBe(before)
   }
+})
+
+test("an install resumes after another worker lost the write response, without a second edit or case", async () => {
+  const { skillsRoot } = setUp(root, "lost-write")
+  const service = fakeSkillSyncService({skillsRoot})
+  const layer = SkillSyncServiceFilesLive({request:service.request})
+  const ready = await runItem({skillsRoot, write:fakeWrite(), skillFiles:layer, until:"judge"})
+  expect(ready.outcome).toBe("winner")
+  const files = Object.fromEntries(ready.files.map(f => [f.name, ready.store.get(f.ref)!]))
+  const resume = {skillsRoot, startAt:"install", write:fakeWrite(), fields:ready.fields, files}
+  let lost = false
+  const failure = await runItem({...resume, skillFiles:SkillSyncServiceFilesLive({request:async (url,init) => {
+    const response = await service.request(url,init)
+    if (!lost && init?.method === "PUT" && url === "/files") {
+      lost = true
+      throw new Error("lost the write response")
+    }
+    return response
+  }})})
+  expect(failure.failure).toBeDefined()
+  expect(service.text("agentic-collaboration/SKILL.md")).toContain(BETTER)
+  for (let retry = 0; retry < 2; retry++) {
+    const done = await runItem({...resume,skillFiles:layer})
+    expect(done.end).toBe("installed")
+  }
+  expect(service.text("agentic-collaboration/history.md")!.split("## Reply before any tool call")).toHaveLength(2)
+  expect(service.text("agentic-collaboration/evals/cases/case-03.json")).toContain("reply first")
+  expect(service.text("agentic-collaboration/evals/cases/case-04.json")).toBeUndefined()
+})
+
+test("one candidate changes two skills and retires only the contradicted example before A/B", async () => {
+  const {skillsRoot} = setUp(root, "two-skills")
+  const service = fakeSkillSyncService({skillsRoot})
+  const other = "autonomous-skill-refinement"
+  const original = service.text(other + "/SKILL.md")!
+  const write = (call: Parameters<ReturnType<typeof fakeWrite>>[0]) =>
+    call.prompt.includes('Return only JSON: {"candidates"') ? JSON.stringify({
+      ...JSON.parse(draftText()),
+      candidates: [{summary:"two edits", edits:[
+        {find:RULE, replace:BETTER},
+        {skill:other, find:"Improve the skills.", replace:"Improve the skills. Keep them concise."},
+      ]}],
+    }) : fakeWrite()(call)
+  const jev = fakeJev()
+  const result = await runItem({skillsRoot, write, skillFiles:SkillSyncServiceFilesLive({request:service.request}),
+    jev: { *ask(input) {
+      const answer = yield* jev.ask(input)
+      if (!("contradicts" in input.questions) || !JSON.stringify(input.state).includes("a tool call first")) return answer
+      return {...answer, answers:{...answer.answers, contradicts:0.95}}
+    } },
+  })
+  expect(result.end).toBe("installed")
+  expect(service.text(other + "/SKILL.md")).toEqual(original.replace("Improve the skills.", "Improve the skills. Keep them concise."))
+  expect(service.text("agentic-collaboration/SKILL.md")).toContain(BETTER)
+  expect(service.text("agentic-collaboration/evals/retired/case-01.json")).toContain("reply first")
+  expect(service.text("agentic-collaboration/evals/cases/case-01.json")).toBeUndefined()
+  expect(result.fields.chosenCases).toEqual(["case-02","good-01"])
+})
+
+test("a missing handover file blocks the draft before any writer sees incomplete context", async () => {
+  const {skillsRoot} = setUp(root, "incomplete-handover")
+  const calls:string[] = []
+  const result = await runItem({skillsRoot, fields:{earlierTries:true}, write:fakeWrite(calls)})
+  expect(result.at).toBe("draft")
+  expect(String(result.failure)).toContain("earlier-tries.md")
+  expect(calls).not.toContain("draft")
 })

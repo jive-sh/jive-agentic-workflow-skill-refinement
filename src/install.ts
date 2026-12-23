@@ -1,16 +1,10 @@
-import { FileStore } from "./platform"
 import { Effect, Result } from "effect"
-import { checkCandidate } from "./check-candidate"
-import { type DraftFile, itemCase } from "./draft-prompts"
-import { fileNamed, jsonFile, RefinementMachine } from "./env"
-import { type EvalCase, nextCaseFile } from "./evals/cases"
-import { Jev } from "./jev/interface"
-import { type Judged, rank } from "./judge"
-import { applyEdits, shaOf, type SkillChangedError, SkillFiles } from "./skills/skill-text"
-import { errorText, guarded, JevSpend, RETRIES, step } from "./steps-shared"
+import { type DraftReply, rank } from "./refinement"
+import { readSkillsNow, changeOf, type InstallCheckpoint } from "./refinement/change"
+import { nextCaseFile } from "./evals/cases"
+import { shaOf, SkillFiles } from "./skills/skill-text"
 
-/** Installs per item on the skill's latest text, when an edit lands while one is being written or replaces it afterwards. */
-const INSTALL_TRIES = 3
+type DraftFile = DraftReply & {readonly skill: string; readonly draftedOn: string; readonly raw: string}
 /** The most a skill may grow in one install, and the most bytes a skill's text may have: code's own limit on what a worker can write. */
 const MAX_GROWTH_BYTES = 12_000
 const MAX_SKILL_BYTES = 400_000
@@ -28,10 +22,11 @@ export const winnerOf = (input: {
   readonly judgedText: string
   readonly rankedSha: string
   readonly winner: number | null
+  readonly wordsAfter?: ReadonlyMap<number,number>
 }): Result.Result<{ readonly candidate: DraftFile["candidates"][number]; readonly number: number }, string> => {
   if (shaOf(input.draftBytes) !== input.draftSha) return Result.fail("the draft file isn't the one Draft recorded on this task")
   if (shaOf(input.judgedText) !== input.rankedSha) return Result.fail("the verdicts file isn't the one Judge recorded on this task")
-  const recomputed = rank((JSON.parse(input.judgedText) as { readonly judged: ReadonlyArray<Judged> }).judged)
+  const recomputed = rank({ judged: (JSON.parse(input.judgedText) as Parameters<typeof rank>[0]).judged, ...(input.wordsAfter && {wordsAfter: input.wordsAfter}) })
   if (recomputed.winner === null || recomputed.winner !== input.winner) return Result.fail(`the verdicts rank ${recomputed.winner ?? "nothing"} first, not the recorded winner ${input.winner ?? "none"}`)
   const candidate = input.draft.candidates[recomputed.winner - 1]
   return candidate === undefined ? Result.fail(`Draft wrote no candidate ${recomputed.winner}`) : Result.succeed({ candidate, number: recomputed.winner })
@@ -57,75 +52,30 @@ export const refusalOf = (input: {
   return undefined
 }
 
-/**
- * Installs the winner on the skill's text as it is now, which may hold edits made since Draft read it: the winner's exact
- * replacements are applied to that text, so every edit outside the lines it replaces is kept. On rebased text the
- * rule-deletion check runs again. An edit landing during the install, or one from another machine replacing it afterwards,
- * rebases it again, up to `INSTALL_TRIES` times. A winner whose lines another edit has changed no longer applies, and the
- * item's next run drafts on the new text. What limits it is code here: which skill and files, how much, the rule-deletion
- * gate and the winner recomputed from the verdicts.
- */
-export const install = step.code({
-  activity: {
-    title: "Install the winning change",
-    description: "Apply the winning edits to the latest skill text and confirm that they synced.",
-    question: "Did the change install?",
-    effects: [
-      { op: "action", resource: "skillFiles", name: "install" },
-      { op: "action", resource: "skillFiles", name: "confirmSynced" },
-    ],
-  },
-  endStates: ["installed", "noLongerApplies", "failed"],
-  access: { services: [Jev, SkillFiles, FileStore, RefinementMachine] },
-  retries: RETRIES,
-  run: function* (task) {
-    return yield* guarded(function* () {
-      const machine = yield* RefinementMachine
-      const spend = new JevSpend()
-      const files = yield* SkillFiles
-      const store = yield* FileStore
-      const { draft: drafted, ranked } = task.fields
-      if (drafted === null || ranked === null) return yield* Effect.fail("Draft and Judge have not run on this item")
-      const draftText = new TextDecoder().decode(yield* store.read(yield* fileNamed(task.files, drafted.file)))
-      const judgedText = new TextDecoder().decode(yield* store.read(yield* fileNamed(task.files, ranked.file)))
-      const draft = JSON.parse(draftText) as DraftFile
-      const found = winnerOf({ draft, draftBytes: draftText, draftSha: drafted.sha, judgedText, rankedSha: ranked.sha, winner: ranked.winner })
-      if (Result.isFailure(found)) return yield* Effect.fail(found.failure)
-      const { candidate, number } = found.success
-      if (draft.skill !== drafted.skill) return yield* Effect.fail("the draft's skill isn't the recorded one")
-      // Chosen once, so a retry rewrites this case instead of taking the next free number.
-      const caseFile = nextCaseFile((yield* files.cases()).map((c) => c.name))
-      const evalCase: typeof EvalCase.Type = itemCase(draft, caseFile.replace(/\.json$/, ""))
-      for (let tries = 1; ; tries++) {
-        const current = yield* files.skillText(drafted.skill)
-        const rebased = current.sha !== drafted.draftedOn
-        const checked = rebased
-          ? yield* checkCandidate(spend, { current: current.text, elsewhere: (yield* files.sections()).filter((x) => x.skill !== drafted.skill).map((x) => x.text).join("\n"), edits: candidate.edits })
-          : { applies: true, why: "applies" }
-        if (!checked.applies) return { endState: "noLongerApplies" as const, note: `skill ${drafted.skill} changed since Draft, and the winner, candidate ${number}, no longer applies to it: ${checked.why}` }
-        const newText = Result.getOrThrow(applyEdits(current.text, candidate.edits))
-        const refused = refusalOf({ skill: drafted.skill, beforeBytes: Buffer.byteLength(current.text), newText, history: draft.history, example: draft.example, caseFile })
-        if (refused !== undefined) return yield* Effect.fail(`Install refuses candidate ${number}: ${refused}`)
-        const before = machine.now() * 1000
-        const attempt = yield* Effect.result(Effect.gen(function* () {
-          const installed = yield* files.install({ skill: drafted.skill, onSha: current.sha, newText, history: draft.history, example: draft.example, evalCase: { file: caseFile, json: JSON.stringify(evalCase, null, 1) } })
-          const syncListLine = yield* files.confirmSynced({ skill: drafted.skill, since: before, afterSha: installed.afterSha })
-          return { installed, syncListLine }
-        }))
-        if (Result.isFailure(attempt)) {
-          const failure = attempt.failure as unknown
-          if (typeof failure === "object" && failure !== null && (failure as SkillChangedError)._tag === "SkillChangedError" && tries < INSTALL_TRIES) continue
-          return yield* Effect.fail(typeof failure === "object" && failure !== null && "reason" in failure ? String((failure as { readonly reason: unknown }).reason) : errorText(failure))
-        }
-        const { installed, syncListLine } = attempt.success
-        const record = { skill: installed.skill, rule: candidate.summary, wordsBefore: installed.wordsBefore, wordsAfter: installed.wordsAfter, files: installed.files, rebased, syncListLine }
-        return {
-          endState: "installed" as const,
-          fields: { installed: record },
-          files: [jsonFile("installed.json", record)],
-          note: `installed in ${installed.skill} (${installed.wordsBefore} to ${installed.wordsAfter} words)${spend.line ? `; ${spend.line}` : ""}`,
-        }
-      }
-    })
-  },
+/** Save the selected sources before the platform hands Install to a worker. */
+export const checkpointFor = (primary: string, draft: DraftReply, winner: number | null) => Effect.gen(function* () {
+  const candidate = winner === null ? undefined : draft.candidates[winner - 1]
+  if (candidate === undefined) return yield* Effect.fail("A winner must be recorded before install")
+  const now = yield* readSkillsNow()
+  const change = changeOf({now, primary, candidate})
+  if (Result.isFailure(change)) return undefined
+  const {edited, created, deleted, examples} = change.success
+  const caseFile = nextCaseFile(yield* (yield* SkillFiles).caseNames())
+  for (const [skill, newText] of [...edited, ...created]) {
+    const why = refusalOf({skill, beforeBytes: Buffer.byteLength(now.texts.get(skill)?.text ?? ""), newText,
+      history:draft.history, example:draft.example, caseFile})
+    if (why) return yield* Effect.fail(why)
+  }
+  for (const example of examples) {
+    if (!EXAMPLE_NAME.test(example.name) || Buffer.byteLength(example.text ?? "") > MAX_EXAMPLE_BYTES)
+      return yield* Effect.fail("Invalid example " + example.name)
+  }
+  return {
+    at: Date.now(), caseFile,
+    sources: [...new Set([...edited.keys(), ...deleted, ...created.keys(), ...examples.map(e => e.skill)])].map(skill => ({
+      skill, text: now.texts.get(skill)?.text ?? null,
+      afterSha: deleted.has(skill) ? null : shaOf(edited.get(skill) ?? created.get(skill) ?? now.texts.get(skill)!.text),
+      examples: [...(now.examples.get(skill) ?? [])],
+    })),
+  } satisfies InstallCheckpoint
 })

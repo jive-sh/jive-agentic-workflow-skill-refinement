@@ -50,7 +50,9 @@ export const fakeJev = (input?: { readonly kept?: number; readonly calls?: strin
     input?.calls?.push(Object.keys(questions).join(","))
     const answers: Record<string, unknown> = {}
     for (const [key, question] of Object.entries(questions)) {
-      if (key === "section") answers[key] = { choice: "agentic-collaboration § 2. Replies", confidence: 0.9, probabilities: { "agentic-collaboration § 2. Replies": 0.9, "agentic-collaboration § 1. Feedback › Changing skills": 0.1 } }
+      if (key === "skill") answers[key] = { choice: "agentic-collaboration", confidence: 0.9, probabilities: { "agentic-collaboration": 0.9 } }
+      else if (key === "contradicts") answers[key] = 0.1
+      else if (key === "section") answers[key] = { choice: "agentic-collaboration § 2. Replies", confidence: 0.9, probabilities: { "agentic-collaboration § 2. Replies": 0.9, "agentic-collaboration § 1. Feedback › Changing skills": 0.1 } }
       else if (key === "kind") answers[key] = { choice: "repeat", confidence: 0.8, probabilities: {} }
       else if (key.startsWith("kept_")) answers[key] = input?.kept ?? 0.9
       else if (POSITIVE.has(key)) answers[key] = good ? 0.9 : 0.02
@@ -113,6 +115,7 @@ export const runItem = async (input: {
   readonly skillFiles?: Layer.Layer<SkillFiles>
   readonly fields?: Partial<RefinementFields>
   readonly files?: Readonly<Record<string, string>>
+  readonly startAt?: string
   readonly until?: string
   /** Runs before each step; a test changes the skill or a file here. */
   readonly before?: (step: string, store: Map<string, string>, files: ReadonlyArray<{ readonly name: string; readonly ref: string }>) => void
@@ -168,7 +171,7 @@ export const runItem = async (input: {
   let fields: RefinementFields = { ...START, ...input.fields }
   const trace: string[] = []
   const notes: string[] = []
-  let at = "calibrate"
+  let at = input.startAt ?? "calibrate"
   for (let guard = 0; guard < 60; guard++) {
     trace.push(at)
     input.before?.(at, store, files)

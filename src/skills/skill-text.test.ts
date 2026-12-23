@@ -33,7 +33,7 @@ const listed = (at: Date, machine: string): SyncedSkills => async () => [{ name:
 const NO_WAIT = { tries: 0, interval: '0 millis' } as const;
 
 const install = (skills: string, list: SyncedSkills, pullWait: PullWait = NO_WAIT) => Effect.runPromise(Effect.result(Effect.flatMap(SkillFiles, (files) => Effect.gen(function* () {
-  return yield* files.install({ skill: 'jive', onSha: shaOf(TEXT), newText: `${TEXT}- a new rule\n`, history: '## A new rule', example: { name: 'x.md', text: 'x' }, evalCase: { file: 'case-01.json', json: '{}' } });
+  return yield* files.install({ primary: 'jive', edited: [{ skill: 'jive', onSha: shaOf(TEXT), newText: `${TEXT}- a new rule\n` }], created: [], deleted: [], examples: [], history: '## A new rule', example: { name: 'x.md', text: 'x' }, evalCase: { file: 'case-01.json', json: '{}' } });
 })).pipe(Effect.provide(SkillFilesLive({ root: skills, syncedSkills: list, pullWait })))));
 
 test('an install on a copy that has not pulled the latest synced edit of the skill is refused', async () => {

@@ -6,7 +6,7 @@
  * The HTTP contract is TypeSafe's (https://docs.typesafe.ai/api/system-one.md): `POST /v1/systemone` with `model`, `state`
  * and `questions` keyed by our own names; each answer comes back under its question's key.
  */
-import type { OutsideServiceUnavailable } from '@jive-sh/workflow-platform';
+import type { OutsideServiceUnavailable } from "./failure";
 import { Context, Data, type Effect } from 'effect';
 
 /** A yes-or-no question: its answer is the probability of yes. */

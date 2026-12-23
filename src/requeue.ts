@@ -1,6 +1,6 @@
 import { FileStore, Tasks } from "./platform"
 import { step } from "./steps-shared"
-import { draftVersion } from "./draft-prompts"
+import { draftVersion } from "./refinement"
 import { RefinementMachine, readText } from "./env"
 import { judgeVersion } from "./evals/cases"
 import { shaOf, SkillFiles } from "./skills/skill-text"
@@ -28,6 +28,8 @@ export const rerunOf = (input: { readonly inputs: string | null; readonly curren
 export const requeueTurn = { item: "", machine: "" }
 
 /** The ends a parked item can be sent back from, and the event it is sent back through. */
+// The organization accepts at most 50 other task writes per completion (worker-access/limits.ts).
+const MAX_REQUEUES = 50
 const PARKED = ["noWinner", "noCandidate", "noLongerApplies", "judgeNotCalibrated", "failed"] as const
 
 /**
@@ -60,9 +62,8 @@ export const requeueDue = step.code({
     if (!(yield* files.syncedUp())) return { endState: "checked" as const, note: "this machine's skills aren't up to date with the synced list; nothing is compared" }
     const sharedInputs = sharedInputsOf({ machine, skillsSha: yield* files.textSha() })
     const others: Array<{ readonly workflow: string; readonly taskId: string; readonly note: string; readonly requeue: { readonly event: string } }> = []
-    const seen: Array<string> = []
+    const complete = () => ({endState: "checked" as const, others, note: `${others.length} parked items sent back`})
     const sendBack = (taskId: string, why: string) => {
-      seen.push(taskId)
       others.push({ workflow: "skillRefinement", taskId, note: `sent back to be run again: ${why}`, requeue: { event: "request" } })
     }
     for (const end of PARKED) {
@@ -70,11 +71,12 @@ export const requeueDue = step.code({
         const fields = parked.fields as { readonly inputs?: string | null }
         const why = rerunOf({ inputs: fields.inputs ?? null, currentInputs: inputsOf(yield* readText(parked.files, "item.md"), sharedInputs) })
         if (why !== undefined) sendBack(parked.taskId, why)
+        if (others.length === MAX_REQUEUES) return complete()
       }
     }
-    for (const parked of yield* tasks.find({ workflow: "skillRefinement", at: { end: RETIRED_WAITING_ON_SERVICE }, limit: 200 })) {
+    for (const parked of yield* tasks.find({ workflow: "skillRefinement", at: { end: RETIRED_WAITING_ON_SERVICE }, limit: MAX_REQUEUES - others.length })) {
       sendBack(parked.taskId, `it waited at ${RETIRED_WAITING_ON_SERVICE}, which 0.5.0 retired`)
     }
-    return { endState: "checked" as const, others, note: `${seen.length} parked items sent back` }
+    return complete()
   },
 })

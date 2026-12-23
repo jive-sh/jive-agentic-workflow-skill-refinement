@@ -1,3 +1,4 @@
+import { SelectedWriter } from "./writer/impl"
 import { expect, test } from "bun:test"
 import { Effect } from "effect"
 import { TaskSchema, Workflow } from "@jive-sh/workflow-platform"
@@ -49,7 +50,7 @@ test("a managed worker reads budgets and takes work through authenticated, origi
       expect(new Headers(init.headers).get("authorization")).toBe("Bearer fixture-token")
       const call = JSON.parse(String(init.body))
       calls.push(call.path)
-      if (call.path === "workers:take") expect(call.args[0]).toMatchObject({ worker: "device", leaseMs: 120_000, steps: longLivedSteps(workflows) })
+      if (call.path === "workers:take") expect(call.args[0]).toMatchObject({ worker: "device", leaseMs: 120_000, steps: longLivedSteps(workflows), packageVersions: {skillRefinement: "0.8.0"} })
       return Response.json({ status: "success", value: call.path === "workers:budgets" ? [] : null })
     }) as typeof fetch,
   }).pipe(
@@ -81,6 +82,29 @@ test("a long-lived machine takes every step of these workflows but those on a co
   expect(longLivedSteps([split])).toEqual([{ workflow: "split", step: "here" }])
   // Today no step of skill refinement is on a compute resource, so the long-lived machine takes them all.
   expect(longLivedSteps(workflows).map((s) => `${s.workflow}.${s.step}`).sort()).toEqual(
-    ["skillRefinement.ab", "skillRefinement.calibrate", "skillRefinement.choose", "skillRefinement.classify", "skillRefinement.draft", "skillRefinement.install", "skillRefinement.judge", "skillRefinement.requeueDue"],
+    ["skillRefinement.ab", "skillRefinement.calibrate", "skillRefinement.choose", "skillRefinement.classify", "skillRefinement.draft", "skillRefinement.install", "skillRefinement.judge", "skillRefinement.requeueDue", "skillRefinement.retire"],
   )
+})
+
+test("a selected writer stays on the metered agent path for the whole comparison", async () => {
+  const transcripts: string[] = []
+  const services = managedWorkerServices({
+    machine: {name:"fixture", writerModel:"default", jevModel:"test", now:()=>0,
+      baselines:{replies:[], actions:[]}, cache:folderCache(".synctest/unused")},
+    skillSync: async () => { throw new Error("unexpected service call") },
+    jev: {model:"test", apiKey:()=>""},
+    writer: {runsOn:"default", write:async () => { throw new Error("must use the selected backend") }},
+    writeTranscript: async ({name, bytes}) => {
+      transcripts.push(new TextDecoder().decode(bytes))
+      return {name, ref:name}
+    },
+  })
+  const result = await Effect.runPromise(Effect.gen(function* () {
+    return yield* (yield* AgentRunner).run({ prompt: "compare", files: [] })
+  }).pipe(Effect.provide(services), Effect.provideService(SelectedWriter, {
+    *write() { return {text:"selected",spend:{model:"fixture",inputTokens:7,cacheReadTokens:0,cacheWriteTokens:0,outputTokens:3,costUsd:0.04}} },
+  })))
+  expect(result.agent).toBe("fixture")
+  expect(result.spend).toMatchObject({fresh:7,output:3,costUsd:0.04})
+  expect(transcripts[0]).toContain("selected")
 })

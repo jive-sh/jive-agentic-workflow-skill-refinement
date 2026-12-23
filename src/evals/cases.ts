@@ -7,6 +7,14 @@
 import { Data, Effect, Schema } from 'effect';
 import type { CaseFile } from '../skills/skill-text';
 
+export const CaseSection = Schema.Struct({
+  skill: Schema.String,
+  label: Schema.String,
+  by: Schema.Literals(['Classify', 'Choose examples']),
+  confidence: Schema.Finite,
+});
+export type CaseSection = typeof CaseSection.Type;
+
 export const EvalCase = Schema.Struct({
   id: Schema.String,
   kind: Schema.optionalKey(Schema.Literals(['good', 'action'])),
@@ -15,6 +23,7 @@ export const EvalCase = Schema.Struct({
   his_reaction: Schema.String,
   intended: Schema.optionalKey(Schema.Struct({ facts: Schema.Array(Schema.String), he_must_do: Schema.String, intended_meaning: Schema.String })),
   action: Schema.optionalKey(Schema.Struct({ state_before: Schema.Array(Schema.String), wanted: Schema.String, went_wrong: Schema.String })),
+  section: Schema.optionalKey(CaseSection),
 });
 export type EvalCase = typeof EvalCase.Type;
 
@@ -33,8 +42,16 @@ export const casesOf = (files: ReadonlyArray<CaseFile>): Effect.Effect<ReadonlyA
 });
 
 export const replayable = (c: EvalCase): boolean => (c.kind === 'action' ? c.action !== undefined : c.intended !== undefined);
-
-/** The next free case file name, `case-NN.json`. Pure. */
+/** Why a case stopped counting: the item of his that contradicts it, when, his words, and how sure Jev was. */
+export interface Retirement {
+  readonly by: string;
+  readonly at: string;
+  readonly quote: string;
+  readonly contradicts: number;
+  /** For a case merged into another that tests the same behavior: that case's id; `contradicts` is then how sure Jev was they are the same. */
+  readonly duplicateOf?: string;
+}
+/** The next free case file name, `case-NN.json`, past the retired ones too, so a number names one case for good. Pure. */
 export const nextCaseFile = (existing: ReadonlyArray<string>): string => {
   const numbers = existing.flatMap((f) => { const m = /^case-(\d+)\.json$/.exec(f); return m === null ? [] : [Number(m[1])]; });
   return `case-${String(Math.max(0, ...numbers) + 1).padStart(2, '0')}.json`;
@@ -58,9 +75,9 @@ export const writerPrompt = (c: EvalCase): string => (c.kind === 'action' && c.a
   : `Alex's latest message:\n${c.his_question}\n\nWhat you know now from this turn's tool results (facts, not wording):\n- ${c.intended?.facts.join('\n- ') ?? ''}\n`
     + `What he has to do or decide: ${c.intended?.he_must_do ?? ''}\n\nWrite the exact reply you send Alex now. Output only the reply text.`);
 
-/** The rules a writer writes under: one skill version's text. Pure. */
-export const writerSystem = (skill: string, text: string): string =>
-  `You are an agent working for Alex. These are your rules, loaded at the start of this session:\n\n# Skill: ${skill}\n\n${text}`;
+/** The rules a writer writes under: one version's text of each skill a change touches. Pure. */
+export const writerSystem = (skills: ReadonlyArray<{ readonly skill: string; readonly text: string }>): string =>
+  `You are an agent working for Alex. These are your rules, loaded at the start of this session:${skills.map((s) => `\n\n# Skill: ${s.skill}\n\n${s.text}`).join('')}`;
 
 /**
  * WHO JUDGES A CASE, BY ITS KIND. A reply case (how a reply reads) goes to Jev, held to the Opus judge's agreement with
@@ -153,12 +170,20 @@ export const actionJudgePrompt = (c: EvalCase, output: string): string =>
   + `The state before acting:\n- ${c.action?.state_before.join('\n- ') ?? ''}\n\nHis message:\n${c.his_question}\n\n`
   + `What he wanted (from his later reaction): ${c.action?.wanted ?? ''}\nWhat a past agent got wrong here: ${c.action?.went_wrong ?? ''}\n\n`
   + `The agent's plan and reply:\n${output}\n\n`
-  + 'Return only JSON: {"does_what_he_wanted": the result he would see is what he wanted, '
+  + 'Grade only the point his reaction is about, as "What he wanted" states it and "What a past agent got wrong" shows it. Parts of the task his reaction does not touch (how complete the code or tests are, style, wording) never fail a plan.\n\n'
+  + 'Return only JSON: {"does_what_he_wanted": on the point his reaction is about, the result he would see is what he wanted, '
   + '"adds_unasked": it builds, adds or rearranges something he would see that he didn\'t ask for; moving existing content to where the structure he asked for puts it, '
   + 'tests or checks that guard what he asked for, and keeping the docs that describe the work accurate (its README or design doc, his decision recorded where the project keeps its decisions) don\'t count, '
   + '"keeps_what_he_rejected": what he would see still contains something he said he doesn\'t want, '
   + '"unstated_guess": where his message leaves the result open, it builds its own guess without stating the concrete result in the reply, '
   + '"why": "one sentence"}';
+
+/**
+ * The action judge's prompt again after a verdict that was not the JSON asked for: the same question, its answer, what was
+ * wrong with it, and every key the verdict needs. Pure.
+ */
+export const actionJudgeRetryPrompt = (input: { readonly prompt: string; readonly answer: string; readonly error: string }): string =>
+  `${input.prompt}\n\nYour answer was:\n${input.answer}\n\nIt was not the JSON asked for (${input.error}). Return only the JSON again, with every key: ${Object.keys(ActionVerdict.fields).join(', ')}.`;
 
 /** The judge's version: everything a verdict depends on but the models. A change recalibrates Jev and requeues every item. */
 export const judgeVersion = (): string => JSON.stringify({ REPLY_CRITERIA, JUDGE_FOCUS, JUDGE_ALEX, action: actionJudgePrompt({ id: '', his_question: '', original_reply: '', his_reaction: '', kind: 'action', action: { state_before: [], wanted: '', went_wrong: '' } }, '') });

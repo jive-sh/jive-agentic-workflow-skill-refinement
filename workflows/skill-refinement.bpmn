@@ -20,14 +20,15 @@
     <bpmn:serviceTask id="classify" name="Classify" jive:kind="code" jive:export="classify"><bpmn:incoming>calibrateUsable</bpmn:incoming><bpmn:outgoing>fromClassify</bpmn:outgoing></bpmn:serviceTask>
     <bpmn:exclusiveGateway id="classifyEnds" name="classified?" jive:ends="classify"><bpmn:incoming>fromClassify</bpmn:incoming><bpmn:outgoing>classifyDone</bpmn:outgoing><bpmn:outgoing>classifyFails</bpmn:outgoing></bpmn:exclusiveGateway>
 
-    <bpmn:exclusiveGateway id="draftAgainJoin"><bpmn:incoming>classifyDone</bpmn:incoming><bpmn:incoming>draftAgain</bpmn:incoming><bpmn:incoming>judgeDraftAgain</bpmn:incoming><bpmn:outgoing>toDraft</bpmn:outgoing></bpmn:exclusiveGateway>
-    <bpmn:task id="draft" name="Draft" jive:kind="agent" jive:export="draft"><bpmn:incoming>toDraft</bpmn:incoming><bpmn:outgoing>fromDraft</bpmn:outgoing></bpmn:task>
-    <bpmn:exclusiveGateway id="draftEnds" name="a candidate applies?" jive:ends="draft"><bpmn:incoming>fromDraft</bpmn:incoming><bpmn:outgoing>draftDone</bpmn:outgoing><bpmn:outgoing>draftAgain</bpmn:outgoing><bpmn:outgoing>draftNone</bpmn:outgoing><bpmn:outgoing>draftFails</bpmn:outgoing></bpmn:exclusiveGateway>
+    <bpmn:task id="draft" name="Draft" jive:kind="agent" jive:export="draft"><bpmn:incoming>classifyDone</bpmn:incoming><bpmn:incoming>draftAgain</bpmn:incoming><bpmn:incoming>judgeDraftAgain</bpmn:incoming><bpmn:outgoing>fromDraft</bpmn:outgoing></bpmn:task>
+    <bpmn:exclusiveGateway id="draftEnds" name="a candidate applies?" jive:ends="draft"><bpmn:incoming>fromDraft</bpmn:incoming><bpmn:outgoing>draftDone</bpmn:outgoing><bpmn:outgoing>draftCovered</bpmn:outgoing><bpmn:outgoing>draftAgain</bpmn:outgoing><bpmn:outgoing>draftNone</bpmn:outgoing><bpmn:outgoing>draftFails</bpmn:outgoing></bpmn:exclusiveGateway>
 
     <bpmn:serviceTask id="choose" name="Choose examples" jive:kind="code" jive:export="choose"><bpmn:incoming>draftDone</bpmn:incoming><bpmn:outgoing>fromChoose</bpmn:outgoing></bpmn:serviceTask>
     <bpmn:exclusiveGateway id="chooseEnds" name="chosen?" jive:ends="choose"><bpmn:incoming>fromChoose</bpmn:incoming><bpmn:outgoing>chooseDone</bpmn:outgoing><bpmn:outgoing>chooseFails</bpmn:outgoing></bpmn:exclusiveGateway>
 
-    <bpmn:task id="ab" name="A/B" jive:kind="agent" jive:export="ab"><bpmn:incoming>chooseDone</bpmn:incoming><bpmn:outgoing>fromAb</bpmn:outgoing></bpmn:task>
+    <bpmn:serviceTask id="retire" name="Retire cases" jive:kind="code" jive:export="retire"><bpmn:incoming>chooseDone</bpmn:incoming><bpmn:outgoing>fromRetire</bpmn:outgoing></bpmn:serviceTask>
+    <bpmn:exclusiveGateway id="retireEnds" name="contradicted cases retired?" jive:ends="retire"><bpmn:incoming>fromRetire</bpmn:incoming><bpmn:outgoing>retireDone</bpmn:outgoing><bpmn:outgoing>retireFails</bpmn:outgoing></bpmn:exclusiveGateway>
+    <bpmn:task id="ab" name="A/B" jive:kind="agent" jive:export="ab"><bpmn:incoming>draftCovered</bpmn:incoming><bpmn:incoming>retireDone</bpmn:incoming><bpmn:outgoing>fromAb</bpmn:outgoing></bpmn:task>
     <bpmn:exclusiveGateway id="abEnds" name="written?" jive:ends="ab"><bpmn:incoming>fromAb</bpmn:incoming><bpmn:outgoing>abDone</bpmn:outgoing><bpmn:outgoing>abFails</bpmn:outgoing></bpmn:exclusiveGateway>
 
     <bpmn:task id="judge" name="Judge" jive:kind="agent" jive:export="judge"><bpmn:incoming>abDone</bpmn:incoming><bpmn:outgoing>fromJudge</bpmn:outgoing></bpmn:task>
@@ -41,7 +42,7 @@
     <bpmn:endEvent id="endNoCandidate" name="no candidate applies" jive:end="noCandidate"><bpmn:incoming>draftNone</bpmn:incoming></bpmn:endEvent>
     <bpmn:endEvent id="endNoLongerApplies" name="the winner no longer applies" jive:end="noLongerApplies"><bpmn:incoming>installGone</bpmn:incoming></bpmn:endEvent>
     <bpmn:endEvent id="endNotCalibrated" name="judge not calibrated" jive:end="judgeNotCalibrated"><bpmn:incoming>calibrateNotUsable</bpmn:incoming></bpmn:endEvent>
-    <bpmn:endEvent id="endFailed" name="failed" jive:end="failed"><bpmn:incoming>calibrateFails</bpmn:incoming><bpmn:incoming>classifyFails</bpmn:incoming><bpmn:incoming>draftFails</bpmn:incoming><bpmn:incoming>chooseFails</bpmn:incoming><bpmn:incoming>abFails</bpmn:incoming><bpmn:incoming>judgeFails</bpmn:incoming><bpmn:incoming>installFails</bpmn:incoming></bpmn:endEvent>
+    <bpmn:endEvent id="endFailed" name="failed" jive:end="failed"><bpmn:incoming>calibrateFails</bpmn:incoming><bpmn:incoming>classifyFails</bpmn:incoming><bpmn:incoming>draftFails</bpmn:incoming><bpmn:incoming>chooseFails</bpmn:incoming><bpmn:incoming>retireFails</bpmn:incoming><bpmn:incoming>abFails</bpmn:incoming><bpmn:incoming>judgeFails</bpmn:incoming><bpmn:incoming>installFails</bpmn:incoming></bpmn:endEvent>
 
     <bpmn:endEvent id="endChecked" name="checked" jive:end="checked"><bpmn:incoming>toChecked</bpmn:incoming></bpmn:endEvent>
 
@@ -54,23 +55,26 @@
     <bpmn:sequenceFlow id="calibrateNotUsable" name="notUsable" sourceRef="calibrateEnds" targetRef="endNotCalibrated" jive:guard="Below baseline" />
     <bpmn:sequenceFlow id="calibrateFails" name="failed" sourceRef="calibrateEnds" targetRef="endFailed" />
     <bpmn:sequenceFlow id="fromClassify" sourceRef="classify" targetRef="classifyEnds" />
-    <bpmn:sequenceFlow id="classifyDone" name="classified" sourceRef="classifyEnds" targetRef="draftAgainJoin" />
+    <bpmn:sequenceFlow id="classifyDone" name="classified" sourceRef="classifyEnds" targetRef="draft" />
     <bpmn:sequenceFlow id="classifyFails" name="failed" sourceRef="classifyEnds" targetRef="endFailed" />
-    <bpmn:sequenceFlow id="toDraft" sourceRef="draftAgainJoin" targetRef="draft" />
     <bpmn:sequenceFlow id="fromDraft" sourceRef="draft" targetRef="draftEnds" />
     <bpmn:sequenceFlow id="draftDone" name="drafted" sourceRef="draftEnds" targetRef="choose" jive:guard="Edits apply" />
-    <bpmn:sequenceFlow id="draftAgain" name="draftAgain" sourceRef="draftEnds" targetRef="draftAgainJoin" jive:guard="Revise the edits" />
+    <bpmn:sequenceFlow id="draftAgain" name="draftAgain" sourceRef="draftEnds" targetRef="draft" jive:guard="Revise the edits" />
     <bpmn:sequenceFlow id="draftNone" name="noneApplied" sourceRef="draftEnds" targetRef="endNoCandidate" jive:guard="No applicable edits" />
     <bpmn:sequenceFlow id="draftFails" name="failed" sourceRef="draftEnds" targetRef="endFailed" />
     <bpmn:sequenceFlow id="fromChoose" sourceRef="choose" targetRef="chooseEnds" />
-    <bpmn:sequenceFlow id="chooseDone" name="chosen" sourceRef="chooseEnds" targetRef="ab" />
+    <bpmn:sequenceFlow id="chooseDone" name="chosen" sourceRef="chooseEnds" targetRef="retire" />
+    <bpmn:sequenceFlow id="fromRetire" sourceRef="retire" targetRef="retireEnds" />
+    <bpmn:sequenceFlow id="retireDone" name="retired" sourceRef="retireEnds" targetRef="ab" />
+    <bpmn:sequenceFlow id="retireFails" name="failed" sourceRef="retireEnds" targetRef="endFailed" />
+    <bpmn:sequenceFlow id="draftCovered" name="covered" sourceRef="draftEnds" targetRef="ab" jive:guard="All changed sections already covered" />
     <bpmn:sequenceFlow id="chooseFails" name="failed" sourceRef="chooseEnds" targetRef="endFailed" />
     <bpmn:sequenceFlow id="fromAb" sourceRef="ab" targetRef="abEnds" />
     <bpmn:sequenceFlow id="abDone" name="written" sourceRef="abEnds" targetRef="judge" />
     <bpmn:sequenceFlow id="abFails" name="failed" sourceRef="abEnds" targetRef="endFailed" />
     <bpmn:sequenceFlow id="fromJudge" sourceRef="judge" targetRef="judgeEnds" />
     <bpmn:sequenceFlow id="judgeWinner" name="winner" sourceRef="judgeEnds" targetRef="install" jive:guard="Winner" />
-    <bpmn:sequenceFlow id="judgeDraftAgain" name="draftAgain" sourceRef="judgeEnds" targetRef="draftAgainJoin" jive:guard="Try another draft" />
+    <bpmn:sequenceFlow id="judgeDraftAgain" name="draftAgain" sourceRef="judgeEnds" targetRef="draft" jive:guard="Try another draft" />
     <bpmn:sequenceFlow id="judgeNone" name="noWinner" sourceRef="judgeEnds" targetRef="endNoWinner" jive:guard="No winner" />
     <bpmn:sequenceFlow id="judgeFails" name="failed" sourceRef="judgeEnds" targetRef="endFailed" />
     <bpmn:sequenceFlow id="fromInstall" sourceRef="install" targetRef="installEnds" />

@@ -6,47 +6,92 @@
 import { Duration, Effect, Layer } from "effect"
 import fs from "node:fs"
 import path from "node:path"
-import { type CaseFile, type Installed, type ISkillFiles, sectionsOf, shaOf, SkillChangedError, SkillFiles, SkillFilesError, type SkillSection, skillsTextShaOf, type SkillText, type SyncedEdit, syncedEditOf, type SyncedSkills, words } from "../skills/skill-text"
+import { type FileWrite, IndexedSkillFiles } from "../skills/skill-sync-service"
+import { type Installed, type ISkillFiles, type ListedSkill, shaOf, SkillChangedError, SkillFiles, SkillFilesError, type SyncedEdit, syncedEditOf, type SyncedSkills } from "../skills/skill-text"
 
 const attempt = <A>(what: string, f: () => A) => Effect.try({ try: f, catch: (e) => new SkillFilesError({ reason: `${what}: ${e instanceof Error ? e.message : String(e)}` }) });
 
-class SkillFolder implements ISkillFiles {
-  constructor(private readonly root: string, private readonly syncedSkills: SyncedSkills, private readonly pullWait: PullWait) {}
+interface FolderOptions {
+  readonly root: string;
+  readonly syncedSkills: SyncedSkills;
+  readonly syncedNames?: () => ReadonlySet<string> | null;
+  readonly addToSynced?: (skill: string) => Promise<void>;
+  readonly pullWait?: PullWait;
+}
+
+class SkillFolder extends IndexedSkillFiles {
+  private readonly root: string;
+  private readonly pullWait: PullWait;
+  private readonly versions = new Map<string, string>();
+
+  constructor(private readonly options: FolderOptions) {
+    super();
+    this.root = options.root;
+    this.pullWait = options.pullWait ?? PULL_WAIT;
+  }
+
+  protected *index(): Effect.fn.Return<ReadonlyMap<string, string>, SkillFilesError> {
+    return yield* attempt('the skills folder could not be listed', () => {
+      const files = new Map<string, string>();
+      for (const entry of fs.readdirSync(this.root, { recursive: true, withFileTypes: true })) {
+        if (!entry.isFile()) continue;
+        const file = path.join(entry.parentPath, entry.name);
+        const name = path.relative(this.root, file);
+        if (name.split(path.sep).some((part) => part.startsWith('.'))) continue;
+        const text = fs.readFileSync(file, 'utf8');
+        const hash = shaOf(text);
+        this.versions.set(hash, text);
+        files.set(name, hash);
+      }
+      return files;
+    });
+  }
+
+  protected *listed(): Effect.fn.Return<ReadonlyArray<ListedSkill>, SkillFilesError> {
+    const names = this.options.syncedNames === undefined
+      ? yield* attempt('the skills folder could not be listed', () => fs.readdirSync(this.root))
+      : this.options.syncedNames();
+    if (names === null) return yield* Effect.fail(new SkillFilesError({ reason: 'the synced list is not known yet: the daemon has not heard it from the server' }));
+    return [...names].map((name) => ({ name, files: 0, editedAt: null, editedBy: null }));
+  }
+
+  protected *content(file: string, hash: string): Effect.fn.Return<string, SkillFilesError> {
+    const text = this.versions.get(hash);
+    if (text === undefined) return yield* Effect.fail(new SkillFilesError({ reason: `${file} could not be read at ${hash}` }));
+    return text;
+  }
+
+  protected *put(input: FileWrite): Effect.fn.Return<boolean, SkillFilesError> {
+    return yield* attempt(`${input.path} could not be written`, () => {
+      const file = path.join(this.root, input.path);
+      const current = () => fs.existsSync(file) ? shaOf(fs.readFileSync(file, 'utf8')) : null;
+      if (input.text === null) {
+        if (current() !== input.ifHash) return false;
+        fs.rmSync(file);
+        for (let dir = path.dirname(file); dir !== this.root && fs.readdirSync(dir).length === 0; dir = path.dirname(dir)) fs.rmdirSync(dir);
+        return true;
+      }
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      const next = path.join(path.dirname(file), `.${path.basename(file)}.installing`);
+      try {
+        fs.writeFileSync(next, input.text);
+        if (current() !== input.ifHash) return false;
+        fs.renameSync(next, file);
+        return true;
+      } finally {
+        fs.rmSync(next, { force: true });
+      }
+    });
+  }
+
+  protected *addSkill(skill: string): Effect.fn.Return<void, SkillFilesError> {
+    const add = this.options.addToSynced;
+    if (add !== undefined) yield* Effect.tryPromise({ try: () => add(skill), catch: (e) => new SkillFilesError({ reason: `skill ${skill} could not be put on the synced list: ${String(e)}` }) });
+  }
 
   private *syncedEdit(skill: string): Effect.fn.Return<SyncedEdit | null, SkillFilesError> {
-    const skills = yield* Effect.tryPromise({ try: this.syncedSkills, catch: (e) => new SkillFilesError({ reason: `the synced list could not be read: ${e instanceof Error ? e.message : String(e)}` }) });
+    const skills = yield* Effect.tryPromise({ try: this.options.syncedSkills, catch: (e) => new SkillFilesError({ reason: `the synced list could not be read: ${e instanceof Error ? e.message : String(e)}` }) });
     return syncedEditOf(skills, skill);
-  }
-
-  *sections(): Effect.fn.Return<ReadonlyArray<SkillSection>, SkillFilesError> {
-    const skills = yield* attempt('the skills folder could not be listed', () =>
-      fs.readdirSync(this.root).filter((d) => !d.startsWith('.') && fs.existsSync(path.join(this.root, d, 'SKILL.md'))).sort());
-    const out: SkillSection[] = [];
-    for (const skill of skills) out.push(...sectionsOf(skill, (yield* this.skillText(skill)).text));
-    return out;
-  }
-
-  *skillText(skill: string): Effect.fn.Return<SkillText, SkillFilesError> {
-    const text = yield* attempt(`skill ${skill} could not be read`, () => fs.readFileSync(path.join(this.root, skill, 'SKILL.md'), 'utf8'));
-    return { skill, text, sha: shaOf(text) };
-  }
-
-  *exampleNames(skill: string): Effect.fn.Return<ReadonlyArray<string>, SkillFilesError> {
-    const dir = path.join(this.root, skill, 'examples');
-    return yield* attempt(`skill ${skill}'s examples could not be listed`, () => (fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith('.md')).sort() : []));
-  }
-
-  *cases(): Effect.fn.Return<ReadonlyArray<CaseFile>, SkillFilesError> {
-    const dir = path.join(this.root, 'agentic-collaboration', 'evals', 'cases');
-    return yield* attempt('the A/B cases could not be read', () => (fs.existsSync(dir) ? fs.readdirSync(dir).sort().map((name) => ({ name, text: fs.readFileSync(path.join(dir, name), 'utf8') })) : []));
-  }
-
-  *textSha(): Effect.fn.Return<string, SkillFilesError> {
-    const skills = yield* attempt('the skills folder could not be listed', () =>
-      fs.readdirSync(this.root).filter((d) => !d.startsWith('.') && fs.existsSync(path.join(this.root, d, 'SKILL.md'))));
-    const texts: Array<{ readonly skill: string; readonly text: string }> = [];
-    for (const skill of skills) texts.push(yield* this.skillText(skill));
-    return skillsTextShaOf(texts);
   }
 
   /** The skill's latest synced edit that this copy has not pulled yet, after waiting up to `pullWait` for the pull; none once pulled. */
@@ -63,47 +108,16 @@ class SkillFolder implements ISkillFiles {
   }
 
   *install(input: Parameters<ISkillFiles['install']>[0]): Effect.fn.Return<Installed, SkillFilesError | SkillChangedError> {
-    const unpulled = yield* this.unpulledEdit(input.skill);
-    if (unpulled !== null) return yield* Effect.fail(new SkillFilesError({ reason: `skill ${input.skill} has a synced edit from ${unpulled.machine} at ${new Date(unpulled.at).toISOString()} that this copy has not pulled yet` }));
-    const before = yield* this.skillText(input.skill);
-    const changed = () => new SkillChangedError({ skill: input.skill, reason: `skill ${input.skill} changed while the change was being made on it` });
-    if (before.sha !== input.onSha) return yield* Effect.fail(changed());
-    const dir = path.join(this.root, input.skill);
-    const skillFile = path.join(dir, 'SKILL.md');
-    const historyFile = path.join(dir, 'history.md');
-    const exampleFile = path.join(dir, 'examples', input.example.name);
-    const caseFile = path.join(this.root, 'agentic-collaboration', 'evals', 'cases', input.evalCase.file);
-    /** A file this change writes may already hold what it writes, from an earlier try of the same install; any other content is not its own. */
-    const holdsOther = (file: string, text: string) => fs.existsSync(file) && fs.readFileSync(file, 'utf8') !== text;
-    yield* attempt('the change could not be written', () => {
-      if (holdsOther(exampleFile, input.example.text)) throw new Error(`example ${input.example.name} already exists`);
-      if (holdsOther(caseFile, input.evalCase.json)) throw new Error(`A/B case ${input.evalCase.file} already exists`);
-    });
-    // Written beside it, then renamed over it, so no reader ever sees half a skill; the text is checked once more right
-    // before the rename, so an edit that landed while the change was being made is never overwritten.
-    const next = `${skillFile}.installing`;
-    const landed = yield* attempt('the change could not be written', () => {
-      fs.writeFileSync(next, input.newText);
-      if (shaOf(fs.readFileSync(skillFile, 'utf8')) !== input.onSha) {
-        fs.rmSync(next);
-        return false;
-      }
-      fs.renameSync(next, skillFile);
-      return true;
-    });
-    if (!landed) return yield* Effect.fail(changed());
-    yield* attempt('the change could not be written', () => {
-      const history = input.history.trim();
-      if (!fs.readFileSync(historyFile, 'utf8').includes(history)) fs.appendFileSync(historyFile, `\n${history}\n`);
-      fs.mkdirSync(path.dirname(exampleFile), { recursive: true });
-      fs.writeFileSync(exampleFile, input.example.text);
-      fs.writeFileSync(caseFile, input.evalCase.json);
-    });
-    return { skill: input.skill, beforeSha: before.sha, afterSha: shaOf(input.newText), wordsBefore: words(before.text), wordsAfter: words(input.newText), files: [skillFile, historyFile, exampleFile, caseFile].map((file) => path.relative(this.root, file)) };
+    for (const { skill } of [...input.edited, ...input.deleted]) {
+      if (!fs.existsSync(path.join(this.root, skill, 'SKILL.md'))) continue;
+      const unpulled = yield* this.unpulledEdit(skill);
+      if (unpulled !== null) return yield* Effect.fail(new SkillFilesError({ reason: `skill ${skill} has a synced edit from ${unpulled.machine} at ${new Date(unpulled.at).toISOString()} that this copy has not pulled yet` }));
+    }
+    return yield* super.install(input);
   }
 
   *syncedUp(): Effect.fn.Return<boolean, SkillFilesError> {
-    const skills = yield* Effect.tryPromise({ try: this.syncedSkills, catch: (e) => new SkillFilesError({ reason: `the synced list could not be read: ${e instanceof Error ? e.message : String(e)}` }) });
+    const skills = yield* Effect.tryPromise({ try: this.options.syncedSkills, catch: (e) => new SkillFilesError({ reason: `the synced list could not be read: ${e instanceof Error ? e.message : String(e)}` }) });
     for (const listed of skills) {
       const dir = path.join(this.root, listed.name);
       if (!fs.existsSync(path.join(dir, "SKILL.md"))) return false;
@@ -141,5 +155,4 @@ export interface PullWait {
 /** Two minutes: an edit another machine pushes normally reaches this copy within seconds; one still missing after that is left to the item's next run. */
 const PULL_WAIT: PullWait = { tries: 8, interval: '15 seconds' };
 
-export const SkillFilesLive = (input: { readonly root: string; readonly syncedSkills: SyncedSkills; readonly pullWait?: PullWait }) =>
-  Layer.succeed(SkillFiles, new SkillFolder(input.root, input.syncedSkills, input.pullWait ?? PULL_WAIT));
+export const SkillFilesLive = (input: FolderOptions) => Layer.succeed(SkillFiles, new SkillFolder(input));

@@ -1,9 +1,9 @@
 /** What Install refuses to write, checked in code: a forged winner, a file that isn't the recorded one, a skill or name that leaves its folder, a size over its limit. */
 import { expect, test } from "bun:test"
 import { Result } from "effect"
-import type { DraftFile } from "./draft-prompts"
+import type { DraftReply as DraftFile } from "./refinement"
 import { refusalOf, winnerOf } from "./install"
-import { rank } from "./judge"
+import { rank } from "./refinement"
 import { shaOf } from "./skills/skill-text"
 import { draftText } from "./testing/harness"
 
@@ -15,7 +15,7 @@ const judged = [
   { caseId: "case-01", version: 1, pass: true, score: 1 }, { caseId: "this item (x)", version: 1, pass: true, score: 1 },
   { caseId: "case-01", version: 2, pass: false, score: 0 }, { caseId: "this item (x)", version: 2, pass: true, score: 1 },
 ].flatMap((j) => [{ ...j, sample: 0 }, { ...j, sample: 1 }])
-const judgedText = JSON.stringify({ judged, ranked: rank(judged) })
+const judgedText = JSON.stringify({ judged, ranked: rank({ judged }) })
 const recorded = { draft, draftBytes, draftSha: shaOf(draftBytes), judgedText, rankedSha: shaOf(judgedText), winner: 1 as number | null }
 
 test("the winner the verdicts rank first is the one installed", () => {

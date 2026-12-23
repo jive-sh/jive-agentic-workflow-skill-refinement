@@ -9,7 +9,7 @@ import { Effect, Layer, Option } from "effect"
 import { type IMachineCache, JUDGE_BASELINES, RefinementMachine, type IRefinementMachine } from "./env"
 import { JevLive, type JevConfig } from "./jev/impl"
 import { SkillSyncServiceFilesLive, type SkillSyncServiceRequest } from "./skills/skill-sync-service"
-import { WriterLive } from "./writer/impl"
+import { SelectedWriter, WriterLive } from "./writer/impl"
 import { Writer, type MachineWriter } from "./writer/interface"
 
 interface RunFiles {
@@ -47,7 +47,8 @@ export const managedWorkerServices = (input: {
         if (call.files.length > 0 || (call.tools !== undefined && call.tools.kind !== "none")) {
           return yield* Effect.fail(new Agents.AgentRunFailed({ cause: "Skill refinement only supports agent calls without tools or attached files" }))
         }
-        const written = yield* Effect.gen(() => writer.write({ system: call.instructions ?? "", prompt: call.prompt })).pipe(
+        const selected = Option.getOrElse(yield* Effect.serviceOption(SelectedWriter), () => writer)
+        const written = yield* Effect.gen(() => selected.write({ system: call.instructions ?? "", prompt: call.prompt })).pipe(
           Effect.mapError((cause) => new Agents.AgentRunFailed({ cause })),
         )
         const transcript = yield* Effect.tryPromise({
@@ -108,7 +109,9 @@ export const managedWorkerTurn = (input: {
   class WorkerClient extends ConvexWorkflowPlatformClient {
     override heartbeatTarget() { return Option.none() }
     override *take(args: Parameters<ConvexWorkflowPlatformClient["take"]>[0]) {
-      const taken = yield* super.take(args)
+      const packageVersions = Object.fromEntries(workflows.map(workflow => [workflow.name, Option.getOrThrow(workflow.package).version]))
+      const offer = {...args, packageVersions}
+      const taken = yield* super.take(offer)
       if (taken !== null) files = input.filesForRun(taken.run)
       return taken
     }
@@ -166,7 +169,7 @@ export const runManagedTurn = async (input: Parameters<typeof managedWorkerTurn>
     filesForRun: (run) => { files = input.filesForRun(run); return files },
   }).pipe(Effect.provide(managedWorkerServices({
     machine: {
-      cache: folderCache(input.cacheRoot),
+      cache: folderCache(input.cacheRoot), writers: input.writer.selection,
       jevModel: input.jev.model, writerModel: input.writer.runsOn,
       name: input.worker, now: () => Date.now() / 1000, baselines: JUDGE_BASELINES,
     },

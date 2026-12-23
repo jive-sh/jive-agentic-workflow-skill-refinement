@@ -4,7 +4,7 @@
  */
 import fs from "node:fs"
 import path from "node:path"
-import { shaOf } from "../skills/skill-text"
+import { isSkillName, shaOf } from "../skills/skill-text"
 import type { SkillSyncServiceRequest } from "../skills/skill-sync-service"
 
 export interface FakeSkillSyncService {
@@ -34,7 +34,7 @@ export const fakeSkillSyncService = (input: { readonly skillsRoot: string; reado
     const full = path.join(entry.parentPath, entry.name)
     set(path.relative(input.skillsRoot, full), fs.readFileSync(full, "utf8"), "testbox", fs.statSync(full).mtimeMs)
   }
-  const synced = input.synced ?? fs.readdirSync(input.skillsRoot).filter((d) => fs.existsSync(path.join(input.skillsRoot, d, "SKILL.md")))
+  const synced = new Set(input.synced ?? fs.readdirSync(input.skillsRoot).filter((d) => fs.existsSync(path.join(input.skillsRoot, d, "SKILL.md"))))
   const pageSize = input.pageSize ?? 500
   const requests: Array<string> = []
   let pending: (() => void) | undefined
@@ -48,8 +48,15 @@ export const fakeSkillSyncService = (input: { readonly skillsRoot: string; reado
       const page = [...files].filter(([, f]) => f.seq > since).sort((a, b) => a[1].seq - b[1].seq).slice(0, pageSize)
       return json({ cursor: page.length > 0 ? page[page.length - 1]![1].seq : since, files: page.map(([p, f]) => ({ path: p, hash: f.hash, editedAt: f.editedAt, updatedBy: f.by })) })
     }
+    if (method === "PUT" && url.pathname.startsWith("/skills/")) {
+      const name = decodeURIComponent(url.pathname.slice("/skills/".length))
+      if (!isSkillName(name)) return json({ error: "invalid skill name" }, 400)
+      const added = !synced.has(name)
+      synced.add(name)
+      return json({ added })
+    }
     if (method === "GET" && url.pathname === "/skills") {
-      return json({ skills: synced.map((name) => {
+      return json({ skills: [...synced].map((name) => {
         const own = [...files].filter(([p, f]) => p.startsWith(`${name}/`) && f.hash !== null)
         const latest = own.reduce<(typeof own)[number] | undefined>((a, b) => (a === undefined || b[1].editedAt > a[1].editedAt ? b : a), undefined)
         return { name, files: own.length, editedAt: latest?.[1].editedAt ?? null, editedBy: latest?.[1].by ?? null }
@@ -75,6 +82,8 @@ export const fakeSkillSyncService = (input: { readonly skillsRoot: string; reado
       }
       if ((held?.hash ?? null) !== body.ifHash) return json({ error: "the file does not hold the version named", currentHash: held?.hash ?? null, currentEditedAt: held?.editedAt ?? 0 }, 409)
       set(body.path, text, "testbox", Math.max(body.editedAt, (held?.editedAt ?? 0) + 1))
+      const skill = body.path.split("/")[0]!
+      if (text === null && ![...files].some(([p, file]) => p.startsWith(`${skill}/`) && file.hash !== null)) synced.delete(skill)
       return json({ ok: true })
     }
     return json({ error: "not found" }, 404)

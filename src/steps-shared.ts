@@ -1,8 +1,7 @@
-import { OutsideServiceUnavailable, Workflow } from "@jive-sh/workflow-platform"
 import { AgentRunner } from "./platform"
-import { Effect, Result, Schema } from "effect"
+import { OutsideServiceUnavailable, Workflow } from "@jive-sh/workflow-platform"
+import { Effect, Result } from "effect"
 import { outsideFailureOf } from "./env"
-import { Jev, type JevAnswers, type JevQuestion } from "./jev/interface"
 import { type RefinementFields, refinementTask } from "./task"
 
 /** The steps' builder: it types each step's run by the services its `access` lists. */
@@ -28,13 +27,6 @@ export const guarded = function* <Eff extends Effect.Effect<any, any, any>, A>(b
   return yield* Effect.fail(new OutsideServiceUnavailable({ service: outside.service, reason: outside.reason, retryAt: outside.retryAt }))
 }
 
-/** One generative call, with no tools: the organization's agent runner, whose spend the worker records. */
-export const write = function* (input: { readonly instructions: string; readonly prompt: string }) {
-  const runner = yield* AgentRunner
-  const result = yield* runner.run({ instructions: input.instructions, prompt: input.prompt, files: [], tools: { kind: "none" } })
-  return result.output
-}
-
 /** What Jev's calls in one run spent, for its note: the platform meters only the agent runner. */
 export class JevSpend {
   calls = 0
@@ -52,19 +44,11 @@ export class JevSpend {
   }
 }
 
-/** Asks Jev, adding what it spent to `spend`. */
-export const askJev = function* <Q extends Readonly<Record<string, JevQuestion>>>(spend: JevSpend, input: { readonly state: unknown; readonly questions: Q }) {
-  const jev = yield* Jev
-  const answered: JevAnswers<Q> = yield* jev.ask(input)
-  spend.add(answered)
-  return answered
-}
-
-/** The text of the JSON object in a model's reply, which may be wrapped in words or a fence. */
-export const jsonIn = (text: string): string => text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)
-
-/** Decodes the JSON a model was asked for, naming what it was. */
-export const decodeModelJson = <S extends Schema.Top>(schema: S, text: string, what: string) =>
-  Effect.mapError(Schema.decodeUnknownEffect(Schema.fromJsonString(schema))(jsonIn(text)), (e) => `${what} was not the JSON asked for: ${errorText(e)}`)
-
 export type Task = { readonly fields: RefinementFields; readonly files: ReadonlyArray<{ readonly name: string; readonly ref: string }>; readonly notes: ReadonlyArray<{ readonly note: string }> }
+
+/** One generative call, with no tools: the organization's agent runner, whose spend the worker records. */
+export const write = function* (input: { readonly instructions: string; readonly prompt: string }) {
+  const runner = yield* AgentRunner
+  const result = yield* runner.run({ instructions: input.instructions, prompt: input.prompt, files: [], tools: { kind: "none" } })
+  return result.output
+}

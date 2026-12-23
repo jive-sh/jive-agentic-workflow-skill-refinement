@@ -1,3 +1,4 @@
+import { Classified } from "./refinement"
 import { TaskSchema } from "@jive-sh/workflow-platform"
 import { Effect, Schema } from "effect"
 
@@ -22,14 +23,7 @@ export type RankedRecord = typeof RankedRecord.Type
 /** The replies and verdicts of the skill's current text, kept so a later round writes and judges only its new candidates. */
 const CurrentText = Schema.Struct({ sha: Schema.String, replies: Schema.String, verdicts: Schema.String })
 
-export const Classified = Schema.Struct({
-  skill: Schema.String,
-  section: Schema.String,
-  sectionConfidence: Schema.Finite,
-  kind: Schema.String,
-  kindConfidence: Schema.Finite,
-  jevModel: Schema.String,
-})
+export { Classified }
 
 /** A field every pass through the workflow starts from empty: null, which a pass can write again (an absent key can't be unset). */
 const emptyUntilSet = <S extends Schema.Top>(schema: S) => Schema.NullOr(schema).pipe(Schema.withDecodingDefaultKey(Effect.succeed(null)))
@@ -42,6 +36,7 @@ export const refinementTask = TaskSchema.make({
   fields: Schema.Struct({
     /** The item's id: `<arrived>-<slug>`, as skill-sync's intake names it. */
     item: Schema.String,
+    progressSha: Schema.optionalKey(Schema.String),
     /** The machine whose agent handed the item over. */
     machine: Schema.String,
     /** The round of drafts this pass is on, counted from 1; Calibrate sets it at the start of each pass. */
@@ -58,13 +53,14 @@ export const refinementTask = TaskSchema.make({
     ranked: emptyUntilSet(RankedRecord),
     /** What was installed for the item, once it was. */
     installed: emptyUntilSet(Schema.Struct({
+      skills: Schema.optionalKey(Schema.Array(Schema.String)), created: Schema.optionalKey(Schema.Array(Schema.String)), deleted: Schema.optionalKey(Schema.Array(Schema.String)),
       skill: Schema.String, rule: Schema.String, wordsBefore: Schema.Finite, wordsAfter: Schema.Finite,
       files: Schema.Array(Schema.String), rebased: Schema.Boolean, syncListLine: Schema.String,
     })),
     /** Whether `earlier-tries.md` holds what the item carried over from the 0.7 runner. */
     earlierTries: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(false))),
   }),
-  files: ["item.md", "earlier-tries.md", "draft.json", "draft-2.json", "replies.json", "replies-2.json", "judged.json", "judged-2.json"],
+  files: ["installed.json", "progress.json", "item.md", "earlier-tries.md", "draft.json", "draft-2.json", "replies.json", "replies-2.json", "judged.json", "judged-2.json"],
 })
 
 export type RefinementFields = typeof refinementTask.fields.Type
