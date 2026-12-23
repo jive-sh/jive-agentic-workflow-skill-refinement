@@ -16,6 +16,11 @@ const earlierNotes = (notes: ReadonlyArray<{ readonly note: string }>): string =
  * candidates none apply drafts again, reading why, until the last.
  */
 export const draft = step.agent({
+  activity: {
+    title: "Draft changes",
+    description: "Propose edits and check that they apply without deleting a rule.",
+    question: "Can any candidate be tested?",
+  },
   endStates: ["drafted", "draftAgain", "noneApplied", "failed"],
   access: { services: [AgentRunner, Jev, SkillFiles, FileStore, RefinementMachine] },
   retries: RETRIES,

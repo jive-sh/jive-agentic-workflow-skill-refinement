@@ -66,6 +66,15 @@ export const refusalOf = (input: {
  * gate and the winner recomputed from the verdicts.
  */
 export const install = step.code({
+  activity: {
+    title: "Install the winning change",
+    description: "Apply the winning edits to the latest skill text and confirm that they synced.",
+    question: "Did the change install?",
+    effects: [
+      { op: "action", resource: "skillFiles", name: "install" },
+      { op: "action", resource: "skillFiles", name: "confirmSynced" },
+    ],
+  },
   endStates: ["installed", "noLongerApplies", "failed"],
   access: { services: [Jev, SkillFiles, FileStore, RefinementMachine] },
   retries: RETRIES,

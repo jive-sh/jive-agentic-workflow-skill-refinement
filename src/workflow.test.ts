@@ -1,12 +1,27 @@
 /** One feedback item through the whole workflow, on fakes of the services its steps declare. */
 import { afterAll, expect, test } from "bun:test"
-import { OutsideServiceUnavailable } from "@jive-sh/workflow-platform"
+import { activityOfGraph, jev, OutsideServiceUnavailable } from "@jive-sh/workflow-platform"
+import { skillRefinement } from "./generated/skillRefinement"
 import { Option } from "effect"
 import fs from "node:fs"
 import path from "node:path"
 import { BETTER, draftText, fakeJev, fakeWrite, RULE, runItem, setUp } from "./testing/harness"
 
 const root = path.join(import.meta.dir, "../.synctest", `workflow-${Date.now().toString(36)}`)
+
+test("activity distinguishes feedback, requeues and timer turns without changing runnable kinds", () => {
+  const activity = activityOfGraph(skillRefinement.graph)
+  expect(activity.inputs).toContainEqual(expect.objectContaining({ name: "event", resource: "skill-sync", eventTypes: ["feedback"] }))
+  expect(activity.inputs).toContainEqual(expect.objectContaining({ id: "request", name: "enqueue" }))
+  expect(activity.inputs).toContainEqual(expect.objectContaining({ name: "timer", schedule: "Every 5 minutes" }))
+  for (const id of ["classify", "choose"]) {
+    expect(activity.steps.find(step => step.id === id)).toMatchObject({ kind: "decision", models: [jev] })
+    expect(skillRefinement.graph.steps.find(step => step.id === id)?.kind).toBe("code")
+  }
+  expect(activity.steps.find(step => step.id === "judge")?.kind).toBe("agent")
+  expect(activity.steps.find(step => step.id === "requeueDue")?.effects).toEqual([{ op: "enqueue", target: skillRefinement.name }])
+  expect(activity.edges.find(edge => edge.from === "judge" && edge.to === "draft")?.guard).toBe("Try another draft")
+})
 afterAll(() => { fs.rmSync(root, { recursive: true, force: true }) })
 
 test("one item is classified, drafted, A/B tested, judged and installed, its record kept", async () => {

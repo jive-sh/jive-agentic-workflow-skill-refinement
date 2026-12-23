@@ -56,6 +56,11 @@ export const rank = (judged: ReadonlyArray<{ readonly caseId: string; readonly v
  * item. An earlier round's verdicts on the current text's replies stand: those replies are the same ones.
  */
 export const judge = step.agent({
+  activity: {
+    title: "Judge the replies",
+    description: "Compare Jev’s verdicts and the generative action grades to rank the candidates.",
+    question: "Did a candidate win?",
+  },
   endStates: ["winner", "draftAgain", "noWinner", "failed"],
   access: { services: [AgentRunner, Jev, FileStore, RefinementMachine] },
   retries: RETRIES,

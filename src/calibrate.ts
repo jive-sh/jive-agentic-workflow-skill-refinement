@@ -72,6 +72,11 @@ const calibrateNow = function* (spend: JevSpend) {
 }
 
 export const calibrate = step.agent({
+  activity: {
+    title: "Calibrate the judges",
+    description: "Check Jev and the generative judge against previously graded examples.",
+    question: "Do both judges meet their baselines?",
+  },
   endStates: ["usable", "notUsable", "failed"],
   access: { services: [AgentRunner, Jev, SkillFiles, FileStore, RefinementMachine] },
   retries: RETRIES,

@@ -10,6 +10,10 @@ workflow, `skillRefinementRetries`; an organization upgrading to 0.4.0 stops ins
 `workflows/` binds to the step exports in `src/index.ts`, and its process's `bpmn:documentation` is the description
 the workflow page shows at its top.
 
+The activity diagram shows Jev for Skill refinement › Classify the feedback and Skill refinement › Choose examples.
+Both still use the CPU budget. The generative steps use the machine’s configured subscriptions. A writer can supply
+measured `usage` with its spend. The worker passes it through without estimating subscription usage from token counts.
+
 A step the machine's inference subscriptions or Jev could not do (a usage limit, Jev's billing error, an overload) fails
 with the platform's `OutsideServiceUnavailable`, carrying the time the service said it can work again: the machine's
 writer gives the reset its refusing subscription stated as `retryAt`, so this package reads no provider's words. Until

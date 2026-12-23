@@ -44,6 +44,13 @@ const RETIRED_WAITING_ON_SERVICE = "waitingOnService"
  * never counts it as a changed input.
  */
 export const requeueDue = step.code({
+  activity: {
+    title: "Retry eligible items",
+    description: "Requeue parked items when their inputs have changed.",
+    effects: [
+      { op: "enqueue", target: "skillRefinement" },
+    ],
+  },
   endStates: ["checked"],
   access: { services: [SkillFiles, RefinementMachine, Tasks, FileStore], tasks: { read: ["skillRefinement"], write: ["skillRefinement"] } },
   run: function* () {

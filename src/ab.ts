@@ -20,6 +20,11 @@ const abJobs = (input: { readonly reply: Pick<DraftFile, "candidates">; readonly
 
 /** A/B for one round: the generative model writes the reply under the current text and each candidate, two samples each; a round drafted on the same text reuses the current text's replies. */
 export const ab = step.agent({
+  activity: {
+    title: "Compare replies",
+    description: "Generate replies for the current skill and each candidate using the selected examples.",
+    question: "Are the replies ready?",
+  },
   endStates: ["written", "failed"],
   access: { services: [AgentRunner, SkillFiles, FileStore, RefinementMachine] },
   retries: RETRIES,

@@ -60,6 +60,7 @@ export const managedWorkerServices = (input: {
         return {
           output: written.text,
           agent: written.spend.model,
+          ...(written.spend.usage === undefined ? {} : { usage: written.spend.usage }),
           transcript,
           stoppedAtTurnLimit: false,
           spend: { fresh: written.spend.inputTokens, cacheWrite: written.spend.cacheWriteTokens, cacheRead: written.spend.cacheReadTokens, output: written.spend.outputTokens, requests: 1, costUsd: written.spend.costUsd },

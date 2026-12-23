@@ -2,12 +2,39 @@ import { expect, test } from "bun:test"
 import { Effect } from "effect"
 import { TaskSchema, Workflow } from "@jive-sh/workflow-platform"
 import { Schema } from "effect"
-import { longLivedSteps, managedWorkerTurn } from "./managed-worker"
+import { folderCache, longLivedSteps, managedWorkerServices, managedWorkerTurn } from "./managed-worker"
 import { workflows } from "./generated/workflows"
 import { RefinementMachine } from "./env"
 import { Jev } from "./jev/interface"
 import { AgentRunner } from "./platform"
 import { SkillFiles } from "./skills/skill-text"
+
+test.each([
+  { name: "measured subscription charge", usage: [{ unit: "percent", provider: "fixture", model: "writer", subscription: "Team", window: "week", value: 0.2 }] as const },
+  { name: "unavailable measurement", usage: undefined },
+])("the managed worker preserves a $name independently of list price", async ({ usage }) => {
+  const services = managedWorkerServices({
+    machine: {
+      name: "test", writerModel: "writer", jevModel: "test", now: () => 0,
+      baselines: { replies: [], actions: [] }, cache: folderCache(".synctest/unused"),
+    },
+    skillSync: async () => { throw new Error("Unexpected Skill Sync call") },
+    jev: { model: "test", apiKey: () => { throw new Error("Unexpected classifier call") } },
+    writer: {
+      runsOn: "writer",
+      write: async () => ({ written: { text: "reply", spend: {
+        model: "writer", inputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 2, costUsd: 0.03,
+        ...(usage === undefined ? {} : { usage }),
+      } } }),
+    },
+    writeTranscript: async ({ name }) => ({ name, ref: "transcript" }),
+  })
+  const result = await Effect.runPromise(Effect.gen(function* () {
+    return yield* (yield* AgentRunner).run({ prompt: "question", files: [] })
+  }).pipe(Effect.provide(services)))
+  expect(result.usage).toEqual(usage)
+  expect(result.spend.costUsd).toBe(0.03)
+})
 
 test("a managed worker reads budgets and takes work through authenticated, origin-bound Convex calls", async () => {
   const calls: string[] = []
