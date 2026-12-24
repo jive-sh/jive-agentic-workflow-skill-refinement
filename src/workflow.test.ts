@@ -385,7 +385,7 @@ test.each([
   { from: "choose", outcome: "chosen", next: "retire" },
   { from: "retire", outcome: "retired", next: "ab" },
   { from: "ab", outcome: "written", next: "judge" },
-])("a 0.8.0 checkpoint after $from.$outcome resumes at $next with a newly selected writer", async ({ from, outcome, next }) => {
+])("a 0.8.0 checkpoint after $from reports $outcome resumes at $next with a newly selected writer", async ({ from, outcome, next }) => {
   const { skillsRoot, skillFile } = setUp(root, "upgrade-" + outcome)
   const item = "legacy-feedback"
   const classified = {

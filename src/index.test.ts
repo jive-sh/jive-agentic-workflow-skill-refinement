@@ -74,7 +74,8 @@ test("the built package exposes the same model groups, routes and worker version
   }))(await Bun.file(new URL("package.json", base)).json())
   const { refinement: local }: typeof import("./index") = await import(new URL(packaged.exports["."].import, base).href)
   const { skillRefinement: managed }: typeof import("./generated/workflows") = await import(new URL(packaged.exports["./workflows"], base).href)
-  expect(packaged.version).toBe(manifest.version)
+  // The library build stamps the staging folder locally. The compiler pins the worker to the release version.
+  expect(packaged.version).toBe(`${manifest.version}-local`)
   expect(Option.getOrThrow(managed.package).version).toBe(manifest.version)
   expect(managed.graph).toEqual(compiled.graph)
   deepStrictEqual(local.modelGroups, managed.graph.modelGroups)
