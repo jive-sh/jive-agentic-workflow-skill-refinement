@@ -7,6 +7,11 @@ import { expect, test } from "bun:test"
 import { OutsideServiceUnavailable } from "@jive-sh/workflow-platform"
 import { Effect, Option, Result } from "effect"
 import { managedWorkerServices } from "./managed-worker"
+import { Jev } from "./jev/interface"
+import { writersForClaim } from "./managed-host"
+import { modelGroups } from "./refinement"
+import type { IRefinementMachine } from "./env"
+import { JevLive } from "./jev/impl"
 import { guarded, write } from "./steps-shared"
 import type { MachineWritten } from "./writer/interface"
 
@@ -68,4 +73,45 @@ test("any other failure of the machine's writer is the run's own: a try", async 
   const result = await m.call()
   expect(Result.isFailure(result)).toBe(true)
   expect(Result.isFailure(result) ? result.failure : undefined).not.toBeInstanceOf(OutsideServiceUnavailable)
+})
+
+test("a missing classifier key waits without making a request or consuming a try", async () => {
+  const result = await Effect.runPromise(Effect.result(Effect.gen(function* () {
+    return yield* (yield* Jev).ask({ state: {}, questions: {} })
+  }).pipe(Effect.provide(JevLive({ model: "jev-latest", apiKey: () => "" })))))
+  expect(Result.isFailure(result) && result.failure).toMatchObject({
+    _tag: "OutsideServiceUnavailable", service: "jev", reason: "The classifier is no longer signed in",
+  })
+})
+
+test("same-model connectors cannot substitute for one another, and changed models cannot run", async () => {
+  const choice = { ...modelGroups.drafting.choices[1], connector: "Second" }
+  const classifier = { ...modelGroups.checking.choices[0], connector: "Classifier" }
+  const machine: IRefinementMachine = {
+    cache: { *read() { return Option.none() }, *write() {} },
+    jevModel: classifier.model, writerModel: choice.model, name: "device", now: () => 0,
+    baselines: { replies: [], actions: [] },
+    bindings: {
+      jevConnector: classifier.connector,
+      forChoice: requested => requested.connector !== choice.connector ? undefined : {
+        run: use => use({
+          tool: "Second", provider: "claude", model: "changed",
+          *write() { throw new Error("The wrong model must never be called") },
+        }),
+      },
+    },
+  }
+  const wrongConnector = await Effect.runPromise(Effect.result(writersForClaim({
+    machine, key: "DRAFT", choice: { ...choice, connector: "First" },
+  })))
+  const wrongClassifier = await Effect.runPromise(Effect.result(writersForClaim({
+    machine, key: "INSTALL", choice: { ...classifier, connector: "Other" },
+  })))
+  const wrongModel = await Effect.runPromise(Effect.result(Effect.gen(function* () {
+    const selected = yield* writersForClaim({ machine, key: "AB", choice })
+    return yield* selected!.run(() => Effect.die("The wrong backend cannot start a comparison"))
+  })))
+  for (const result of [wrongConnector, wrongClassifier, wrongModel]) {
+    expect(Result.isFailure(result) && result.failure).toBeInstanceOf(OutsideServiceUnavailable)
+  }
 })

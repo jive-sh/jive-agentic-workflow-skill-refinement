@@ -38,6 +38,7 @@
  * reads them from it each run. Jev classifies and judges; only Draft and A/B, which must write text, call a generative model,
  * except where TypeSafe cannot answer Jev's questions and a writer answers them instead (`jev/writer.ts`).
  */
+import type { WorkflowGraph } from '@jive-sh/workflow-platform';
 import { Effect, Option, Result, Schema } from 'effect';
 import { Jev } from '../jev/interface';
 import { Writer, type IWriter, type Written } from '../writer/interface';
@@ -55,6 +56,7 @@ export * as skillText from '../skills/skill-text';
 export * as writer from '../writer/interface';
 export * as jev from '../jev/interface';
 export * from './host';
+export { modelGroups, resources } from './models';
 export { InstalledChange };
 const jsonIn = (text: string) => text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1);
 const action = (resource: string, name: string) => ({op: 'action' as const, resource, name});
@@ -328,14 +330,30 @@ export const meetsActionBar = ({ rejected, total, expected, baseline }: {
 
 export const steps = {
   PICK: { name: 'Pick', runs: 'deterministic', description: 'Take the next feedback item from the queue.', success: Schema.Option(Schema.String), subject: (o: Option.Option<string>) => Option.getOrNull(o), picked: Option.isSome },
-  CALIBRATE: { name: 'Calibrate judge', runs: 'agentic', shared: true, description: 'Check whether the judges agree with past feedback often enough to grade new replies.', success: Calibration, reason: (c: typeof Calibration.Type) => calibrationLine(c) },
-  CLASSIFY: { name: 'Classify', runs: 'agentic', description: 'Identify the affected skill section and whether the feedback is new, repeated or a correction.', success: Classified, reason: (c: typeof Classified.Type) => `${c.section} (${c.kind})` },
-  DRAFT: { name: 'Draft', runs: 'agentic', description: 'The agent proposes changes to skill instructions and examples based on the feedback.', success: Drafted, reason: (d: typeof Drafted.Type) => `${d.candidates.filter((c) => c.applies).length} of ${d.candidates.length} candidates apply` },
-  CHOOSE: { name: 'Choose examples', runs: 'agentic', description: 'Select the examples that test each section the proposed edits would change.', success: Chosen, reason: (c: typeof Chosen.Type) => `${c.cases.length} of ${c.considered} cases${(c.placed ?? 0) === 0 ? '' : `, ${c.placed} placed by Jev`}` },
-  RETIRE: { name: 'Retire cases', runs: 'agentic', description: 'Archive examples that contradict the new feedback and exclude them from testing.', success: Retired, reason: (r: typeof Retired.Type) => `${r.retired.length} of ${r.retired.length + r.kept.length} cases retired` },
-  AB: { name: 'A/B', runs: 'agentic', description: 'Write replies to the same examples using the current instructions and each proposed edit.', success: Replies, reason: (r: typeof Replies.Type) => `${r.replies} replies, $${r.costUsd.toFixed(2)}` },
-  JUDGE: { name: 'Judge', runs: 'agentic', description: 'Compare the replies and reject edits that make an example worse.', success: Ranked, reason: (r: typeof Ranked.Type) => r.why },
-  INSTALL: { name: 'Install', runs: 'agentic', description: 'Apply the winning edits, preserve unrelated changes and verify that every updated skill synced.', success: InstalledChange, reason: (i: typeof InstalledChange.Type) => i.syncListLine },
+  CALIBRATE: {
+    modelGroup: 'drafting', endStates: ['usable', 'notUsable', 'failed'],
+    name: 'Calibrate judge', runs: 'agentic', shared: true, description: 'Check whether the judges agree with past feedback often enough to grade new replies.', success: Calibration, reason: (c: typeof Calibration.Type) => calibrationLine(c) },
+  CLASSIFY: {
+    modelGroup: 'checking', endStates: ['classified', 'failed'],
+    name: 'Classify', runs: 'agentic', description: 'Identify the affected skill section and whether the feedback is new, repeated or a correction.', success: Classified, reason: (c: typeof Classified.Type) => `${c.section} (${c.kind})` },
+  DRAFT: {
+    modelGroup: 'drafting', endStates: ['drafted', 'covered', 'draftAgain', 'noneApplied', 'failed'],
+    name: 'Draft', runs: 'agentic', description: 'The agent proposes changes to skill instructions and examples based on the feedback.', success: Drafted, reason: (d: typeof Drafted.Type) => `${d.candidates.filter((c) => c.applies).length} of ${d.candidates.length} candidates apply` },
+  CHOOSE: {
+    modelGroup: 'checking', endStates: ['chosen', 'failed'],
+    name: 'Choose examples', runs: 'agentic', description: 'Select the examples that test each section the proposed edits would change.', success: Chosen, reason: (c: typeof Chosen.Type) => `${c.cases.length} of ${c.considered} cases${(c.placed ?? 0) === 0 ? '' : `, ${c.placed} placed by Jev`}` },
+  RETIRE: {
+    modelGroup: 'checking', endStates: ['retired', 'failed'],
+    name: 'Retire cases', runs: 'agentic', description: 'Archive examples that contradict the new feedback and exclude them from testing.', success: Retired, reason: (r: typeof Retired.Type) => `${r.retired.length} of ${r.retired.length + r.kept.length} cases retired` },
+  AB: {
+    modelGroup: 'drafting', endStates: ['written', 'failed'],
+    name: 'A/B', runs: 'agentic', description: 'Write replies to the same examples using the current instructions and each proposed edit.', success: Replies, reason: (r: typeof Replies.Type) => `${r.replies} replies, $${r.costUsd.toFixed(2)}` },
+  JUDGE: {
+    modelGroup: 'drafting', endStates: ['winner', 'draftAgain', 'noWinner', 'failed'],
+    name: 'Judge', runs: 'agentic', description: 'Compare the replies and reject edits that make an example worse.', success: Ranked, reason: (r: typeof Ranked.Type) => r.why },
+  INSTALL: {
+    modelGroup: 'checking', endStates: ['installed', 'noLongerApplies', 'failed'],
+    name: 'Install', runs: 'agentic', description: 'Apply the winning edits, preserve unrelated changes and verify that every updated skill synced.', success: InstalledChange, reason: (i: typeof InstalledChange.Type) => i.syncListLine },
 } as const;
 /** Display text is independent of the activity names persisted in existing SQLite runs. */
 export const titles = {
@@ -343,42 +361,54 @@ export const titles = {
   DRAFT: "Propose skill edits", CHOOSE: steps.CHOOSE.name, RETIRE: steps.RETIRE.name,
   AB: steps.AB.name, JUDGE: steps.JUDGE.name, INSTALL: steps.INSTALL.name,
 } as const
+export const activityDetails = {
+  CALIBRATE: { question: 'Is the judge calibrated?' },
+  CLASSIFY: {},
+  DRAFT: { title: titles.DRAFT, question: 'Which edits can be tested?' },
+  CHOOSE: { effects: [action('evaluation case', 'assign section')] },
+  RETIRE: { effects: [action('evaluation case', 'retire')] },
+  AB: {},
+  JUDGE: { question: 'Did a candidate win?' },
+  INSTALL: { effects: installationEffects },
+} as const;
+
 export const activityOf = <J, M>({jev, models}: {readonly jev: J; readonly models: readonly M[]}) => ({
   PICK: { inputs: [{id:'enqueue', name:'enqueue'}, {id:'event', name:'event', resource:'workflow',eventTypes:['feedback']}], question: 'Is feedback available?' },
-  CALIBRATE: { classifiers: [jev], question: 'Is the judge calibrated?' },
-  CLASSIFY: { classifiers: [jev] },
-  DRAFT: { title: titles.DRAFT, models, question: 'Which edits can be tested?' },
-  CHOOSE: { classifiers: [jev], effects: [action('evaluation case', 'assign section')] },
-  RETIRE: { classifiers: [jev], effects: [action('evaluation case', 'retire')] },
-  AB: { models },
-  JUDGE: { models, question: 'Did a candidate win?' },
-  INSTALL: { classifiers: [jev], effects: installationEffects }
+  CALIBRATE: { ...activityDetails.CALIBRATE, models },
+  CLASSIFY: { ...activityDetails.CLASSIFY, classifiers: [jev] },
+  DRAFT: { ...activityDetails.DRAFT, models },
+  CHOOSE: { ...activityDetails.CHOOSE, classifiers: [jev] },
+  RETIRE: { ...activityDetails.RETIRE, classifiers: [jev] },
+  AB: { ...activityDetails.AB, models },
+  JUDGE: { ...activityDetails.JUDGE, models },
+  INSTALL: { ...activityDetails.INSTALL, classifiers: [jev] },
 } as const);
 
-export const graph = <S, T, U>({RUN_STARTS, RUN_ENDS, A_STEP_FAILS}: {RUN_STARTS:S, RUN_ENDS:T, A_STEP_FAILS:U}) => {
-  const {PICK, CALIBRATE, CLASSIFY, DRAFT, CHOOSE, RETIRE, AB, JUDGE, INSTALL} = steps;
+/** SQLite admits work through Pick and records failures under one shared edge. The other routes come from BPMN. */
+export const graph = <S, T, U>({ RUN_STARTS, RUN_ENDS, A_STEP_FAILS, compiled }: {
+  RUN_STARTS: S; RUN_ENDS: T; A_STEP_FAILS: U; compiled: WorkflowGraph
+}) => {
+  const names = new Map(Object.entries(steps).map(([id, step]) => [id.toLowerCase(), step.name]));
+  const routes = compiled.lines.flatMap(({ from, to, guard }) => {
+    const target = 'step' in to ? names.get(to.step) : RUN_ENDS;
+    if (target === undefined) return [];
+    if ('event' in from && from.event === 'task') {
+      return [{ from: steps.PICK.name, to: target, when: 'an item picked' }];
+    }
+    if (!('step' in from) || from.endState === 'failed') return [];
+    const source = names.get(from.step);
+    if (source === undefined) return []; // The managed timer has no SQLite activity.
+    return [{ from: source, to: target, when: guard ?? from.endState }];
+  });
   return [
-      { from: RUN_STARTS, to: PICK.name, when: 'each run' },
-      { from: PICK.name, to: CALIBRATE.name, when: 'an item picked' },
-      { from: CALIBRATE.name, to: CLASSIFY.name, when: 'the judge agrees with him at least as often as the Opus judge did' },
-      { from: CALIBRATE.name, to: RUN_ENDS, when: 'the judge agrees with him less often: no model call is spent on the item' },
-      { from: PICK.name, to: RUN_ENDS, when: 'the run is past its run limit' },
-      { from: CLASSIFY.name, to: DRAFT.name, when: 'always' },
-      { from: DRAFT.name, to: CHOOSE.name, when: 'a candidate applies and a section needs examples' },
-      { from: DRAFT.name, to: AB.name, when: 'a candidate applies and all its sections have examples' },
-      { from: DRAFT.name, to: DRAFT.name, when: 'no candidate applies, and a round is left: the next reads why' },
-      { from: DRAFT.name, to: RUN_ENDS, when: 'no candidate applies in the last round' },
-      { from: CHOOSE.name, to: RETIRE.name, when: 'always' },
-      { from: RETIRE.name, to: AB.name, when: 'always' },
-      { from: AB.name, to: JUDGE.name, when: 'always' },
-      { from: JUDGE.name, to: INSTALL.name, when: 'a candidate wins' },
-      { from: JUDGE.name, to: DRAFT.name, when: 'no candidate wins, and a round is left: the next reads why each reply failed' },
-      { from: JUDGE.name, to: RUN_ENDS, when: 'no candidate wins in the last round' },
-      { from: INSTALL.name, to: RUN_ENDS, when: 'always' },
-      { from: A_STEP_FAILS, to: RUN_ENDS, when: 'a step fails' },
+    { from: RUN_STARTS, to: steps.PICK.name, when: 'each run' },
+    { from: steps.PICK.name, to: RUN_ENDS, when: 'the run is past its run limit' },
+    ...routes,
+    { from: A_STEP_FAILS, to: RUN_ENDS, when: 'a step fails' },
   ];
 };
 export type StepKey = Exclude<keyof typeof steps, 'PICK'>;
+export const needsClassifier = (key: StepKey) => key !== 'AB';
 export type StepOutput<K extends StepKey> = typeof steps[K]['success']['Type'];
 export type Activities<Failure, Services> = {
   [K in StepKey]: {
@@ -566,7 +596,7 @@ export const refinementSteps = <R,E extends {readonly reason: string},F,I>(deps:
     const cases = all.filter((c) => graded.has(c.id));
     const actionIds = new Set(actionBaseline.map((o) => o.case));
     const actionCases = all.filter((c) => actionIds.has(c.id));
-    const fingerprint = judgeFingerprint([...cases, ...actionCases], deps.writers === undefined ? 'jev-latest' : 'reply:' + deps.models.jev);
+    const fingerprint = judgeFingerprint([...cases, ...actionCases], deps.writers === undefined ? deps.models.jev : 'reply:' + deps.models.jev);
     const file = join(deps.folders.local, 'judge-calibration', `${fingerprint}.json`);
     if ((yield* exists(file))) return yield* readJson<typeof Calibration.Type>(file);
     // He objected to every original reply but the ones he labelled good: a judge agrees with him when it fails those and passes these.

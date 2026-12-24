@@ -3,7 +3,8 @@ import type { OutsideServiceUnavailable } from "../jev/failure";
  * THE GENERATIVE MODEL, for the steps that must write text: drafting a skill edit and writing a reply under a skill
  * version. Each call is a fresh, small request with only the text the step gives it: no tools, no settings, no history.
  */
-import type { ActivityUsage } from '@jive-sh/workflow-platform';
+import type { WriterSelection } from '../refinement/host';
+import type { ActivityUsage, SelectedModel } from '@jive-sh/workflow-platform';
 import { Context, Data, type Effect } from 'effect';
 
 /** What one call spent, as the model's API reported it, and its list price. */
@@ -42,12 +43,11 @@ export type MachineWritten =
   | { readonly unavailable: { readonly service: string; readonly reason: string; readonly retryAt: number | null } }
   | { readonly failed: string };
 
-/**
- * THE MACHINE'S INFERENCE SUBSCRIPTIONS, AS THE WORKER'S STEPS CALL THEM: the daemon running the worker supplies them in the
- * order configured on its machine, and picks which one answers each call. No step of the workflow names a provider.
- */
+/** The daemon binds public connector names to its own subscriptions. */
 export interface MachineWriter {
-  readonly selection?: import("../refinement/host").WriterSelection
+  readonly selection?: WriterSelection
+  /** Resolve only this exact resource, model and connector. A refused claim waits for a new selection. */
+  readonly forChoice?: (choice: Readonly<SelectedModel>) => WriterSelection | undefined
   /**
    * What it runs on, as records name it: each subscription and its model, first choice first. The judge's calibration on
    * that machine is keyed by it; an item's inputs leave it out.

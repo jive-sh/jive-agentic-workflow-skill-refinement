@@ -1,8 +1,9 @@
 import { SelectedWriter } from "./writer/impl"
 import { expect, test } from "bun:test"
-import { Effect } from "effect"
+import { Effect, Schema } from "effect"
+import manifest from "../package.json"
+import { modelGroups, resources } from "./refinement"
 import { TaskSchema, Workflow } from "@jive-sh/workflow-platform"
-import { Schema } from "effect"
 import { folderCache, longLivedSteps, managedWorkerServices, managedWorkerTurn } from "./managed-worker"
 import { workflows } from "./generated/workflows"
 import { RefinementMachine } from "./env"
@@ -37,41 +38,65 @@ test.each([
   expect(result.spend.costUsd).toBe(0.03)
 })
 
-test("a managed worker reads budgets and takes work through authenticated, origin-bound Convex calls", async () => {
+test.each([
+  { name: "an idle turn", mismatched: false },
+  { name: "a claim with a different connector for the same model", mismatched: true },
+])("a managed worker sends authenticated offers and handles $name", async ({ mismatched }) => {
   const calls: string[] = []
+  const offer = { ...modelGroups.drafting.choices[3], connector: "Writer", available: true }
+  const unexpected = () => { throw new Error("No files may be read or written") }
+  const claim = {
+    workflow: "skillRefinement", step: "ab", run: "run",
+    task: { id: "task", fields: { item: "fixture", machine: "device" }, files: [], notes: [] },
+    modelChoice: { ...modelGroups.drafting.choices[3], connector: "Different" },
+    resources: { writer4: { provider: "agentic", type: "generative-inference", connection: "worker", instance: offer.model } },
+  }
   const turn = managedWorkerTurn({
+    *modelOffers() { return [offer] },
     deployment: new URL("https://destination.convex.cloud"),
     worker: "device",
     token: async () => "fixture-token",
-    filesForRun: () => { throw new Error("No run was claimed") },
+    filesForRun: () => ({ read: unexpected, write: unexpected }),
     request: (async (url: URL | string, init: RequestInit) => {
       expect(new URL(url).origin).toBe("https://destination.convex.cloud")
       expect(init.redirect).toBe("error")
       expect(new Headers(init.headers).get("authorization")).toBe("Bearer fixture-token")
       const call = JSON.parse(String(init.body))
       calls.push(call.path)
-      if (call.path === "workers:take") expect(call.args[0]).toMatchObject({ worker: "device", leaseMs: 120_000, steps: longLivedSteps(workflows), packageVersions: {skillRefinement: "0.8.0"} })
-      return Response.json({ status: "success", value: call.path === "workers:budgets" ? [] : null })
+      if (call.path === "workers:take") expect(call.args[0]).toMatchObject({
+        worker: "device", leaseMs: 120_000, steps: longLivedSteps(workflows),
+        packageVersions: { skillRefinement: manifest.version },
+        modelGroups: true, modelOffers: [{ ...offer, workflow: "skillRefinement" }],
+      })
+      if (call.path === "workers:fail") {
+        expect(call.args[0].error).toContain("bound inference resource")
+        expect(call.args[0].measurements.spend.requests).toBe(0)
+      }
+      const value = call.path === "workers:budgets" ? [] : call.path === "workers:take" && mismatched ? claim : null
+      return Response.json({ status: "success", value })
     }) as typeof fetch,
   }).pipe(
     Effect.provideService(RefinementMachine, {} as never),
     Effect.provideService(Jev, {} as never),
-    Effect.provideService(AgentRunner, {} as never),
+    Effect.provideService(AgentRunner, {
+      forResource() { throw new Error("An unoffered connector must never be bound") },
+      *run() { throw new Error("An unoffered connector must never run") },
+    }),
     Effect.provideService(SkillFiles, {} as never),
   )
-  expect(await Effect.runPromise(turn)).toEqual({ worked: false, installedTask: undefined })
-  expect(calls).toEqual(["workers:budgets", "workers:take"])
+  expect(await Effect.runPromise(turn)).toEqual({ worked: mismatched, installedTask: undefined })
+  expect(calls).toEqual(mismatched ? ["workers:budgets", "workers:take", "workers:fail"] : ["workers:budgets", "workers:take"])
 })
 
 test("a long-lived machine takes every step of these workflows but those on a compute resource", () => {
   const task = TaskSchema.make({ fields: Schema.Struct({ n: Schema.Finite }) })
   const split = Workflow.make({
     name: "split", task, endStates: ["done"], budgets: { agents: 1, cpu: 1 },
-    resources: { machines: { provider: "compute", type: "worker" } },
+    modelGroups, resources: { ...resources, machines: { provider: "compute", type: "worker" } },
     events: { arrive: { kind: "task" } },
     steps: (step) => ({
       onMachine: step.code({ endStates: ["ok"], access: { resources: ["machines"] }, run: function* () { return { endState: "ok" as const } } }),
-      here: step.agent({ endStates: ["ok"], run: function* () { return { endState: "ok" as const } } }),
+      here: step.agent({ modelGroup: "drafting", endStates: ["ok"], run: function* () { return { endState: "ok" as const } } }),
     }),
     lines: [
       { from: { event: "arrive" }, to: { step: "onMachine" } },

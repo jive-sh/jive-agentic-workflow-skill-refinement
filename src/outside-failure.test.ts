@@ -10,6 +10,7 @@ import type { Id } from "@jive-sh/workflow-platform/component/_generated/dataMod
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { skillRefinement } from "./generated/skillRefinement"
+import { modelGroups } from "./refinement"
 import { RETRIES } from "./steps-shared"
 
 const componentDir = path.dirname(fileURLToPath(import.meta.resolve("@jive-sh/workflow-platform/component/schema.ts")))
@@ -53,7 +54,9 @@ async function platform() {
     arrive: (item: string): Promise<Id<"tasks">> => backend.mutation(api.tasks.create, { workflow, fields: { item, machine: "testbox" } }),
     /** The run and task Calibrate gives a worker now, or null when no task may be taken. */
     take: async (): Promise<{ readonly run: Id<"stepRuns">; readonly task: Id<"tasks"> } | null> => {
-      const taken = await backend.mutation(api.worker.take, { worker: "testbox", steps: [{ workflow, step: "calibrate" }], leaseMs: 60_000 })
+      const taken = await backend.mutation(api.worker.take, { worker: "testbox", steps: [{
+        workflow, step: "calibrate", modelChoice: { ...modelGroups.drafting.choices[0], connector: "Primary" },
+      }], leaseMs: 60_000 })
       return taken === null ? null : { run: taken.run, task: taken.task.id }
     },
     /**

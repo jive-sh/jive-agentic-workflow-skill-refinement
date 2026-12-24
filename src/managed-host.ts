@@ -1,18 +1,62 @@
 import { OutsideServiceUnavailable } from "@jive-sh/workflow-platform"
 import { Effect, Option, Schema } from "effect"
-import { RefinementMachine, outsideFailureOf } from "./env"
+import { RefinementMachine, outsideFailureOf, type IRefinementMachine } from "./env"
 import { CasesError, EvalCase, replayable } from "./evals/cases"
 import { AgentRunner, FileStore } from "./platform"
-import { refinementSteps, type RefinementHost } from "./refinement"
+import { modelGroups, needsClassifier, refinementSteps, steps, type RefinementHost, type StepKey, type WriterSelection } from "./refinement"
 import { SkillFiles, type SkillFilesError } from "./skills/skill-text"
 import { JevSpend, type Task } from "./steps-shared"
 import { SelectedWriter } from "./writer/impl"
 import { type IWriter, WriterError } from "./writer/interface"
 
+const unavailable = (reason: string) => new OutsideServiceUnavailable({
+  service: "inference", reason, retryAt: Option.none(),
+})
+
+/** Resolve the claim before reading skill data. The daemon owns account identity and live availability. */
+export const writersForClaim = ({ machine, key, choice }: {
+  machine: IRefinementMachine
+  key: StepKey
+  choice: Task["modelChoice"]
+}) => Effect.gen(function* () {
+  const { bindings } = machine
+  if (!choice) {
+    if (!bindings) return machine.writers
+    return yield* Effect.fail(unavailable("The claim has no model selection"))
+  }
+  const group = modelGroups[steps[key].modelGroup]
+  if (!choice.connector.trim() || !group.choices.some(c => c.resource === choice.resource && c.model === choice.model)) {
+    return yield* Effect.fail(unavailable("The selected model is outside the step's group"))
+  }
+  const classifier = modelGroups.checking.choices[0]
+  if (needsClassifier(key) && (!bindings?.jevConnector?.trim() || machine.jevModel !== classifier.model)) {
+    return yield* Effect.fail(unavailable("The declared classifier is not bound on this worker"))
+  }
+  if (group.kind === "decision") {
+    if (bindings?.jevConnector !== choice.connector) return yield* Effect.fail(unavailable("The classifier connector changed"))
+    return machine.writers
+  }
+  const selection = bindings?.forChoice?.(choice)
+  if (!selection) return yield* Effect.fail(unavailable("The selected writer is no longer bound"))
+  const pinned: WriterSelection = {
+    run: use => selection.run(backend => Effect.gen(function* () {
+      if (backend.model !== choice.model) return yield* Effect.fail(unavailable("The writer model changed"))
+      // A comparison can reuse replies only on the same public binding. Never persist a private account path.
+      return yield* use({
+        model: backend.model, provider: backend.provider,
+        tool: JSON.stringify([choice.resource, choice.model, choice.connector]),
+        write: request => backend.write(request),
+      })
+    })),
+  }
+  return pinned
+})
+
 /** A managed claim gets only the services granted to that step. The worker meters each agent call. */
-export const managedHost = (task: Task, drafting: boolean, checkpoint?: import("./refinement/change").InstallCheckpoint) => Effect.gen(function* () {
+export const managedHost = (task: Task, key: StepKey, checkpoint?: import("./refinement/change").InstallCheckpoint) => Effect.gen(function* () {
   const files = yield* SkillFiles
   const machine = yield* RefinementMachine
+  const writers = yield* writersForClaim({ machine, key, choice: task.modelChoice })
   const store = yield* FileStore
   const runner = yield* Effect.serviceOption(AgentRunner)
   const spend = new JevSpend()
@@ -72,14 +116,20 @@ export const managedHost = (task: Task, drafting: boolean, checkpoint?: import("
     recordJevSpend: (_, model, inputTokens, outputTokens) => Effect.sync(() => spend.add({model, inputTokens, outputTokens})),
     writeWithSpend: (selected, _, request) => {
       const call = Effect.gen(() => writer.write(request))
-      return selected === writer ? call : Effect.provideService(call, SelectedWriter, selected)
+      const metered = (backend: IWriter) => Effect.provideService(call, SelectedWriter, {
+        choice: task.modelChoice, write: input => backend.write(input),
+      })
+      if (selected !== writer) return metered(selected)
+      // Draft calls the default writer directly. Comparisons and action grading already select a whole batch.
+      if (task.modelChoice && writers) return writers.run(metered)
+      return call
     },
     unavailable: (service, reason) => new OutsideServiceUnavailable({service, reason, retryAt: Option.none()}),
   }
-  const earlier = task.fields.earlierTries && drafting
+  const earlier = task.fields.earlierTries && key === "DRAFT"
     ? yield* text("earlier-tries.md") : ""
   const runtime = refinementSteps({
-    host, checkpoint, writers: machine.writers, folders: {local:"", skills:""}, models: {jev: machine.jevModel},
+    host, checkpoint, writers, folders: {local:"", skills:""}, models: {jev: machine.jevModel},
     opusJudgeGrades: machine.baselines.replies, opusActionJudgeGrades: machine.baselines.actions,
     intake: {text: () => text("item.md"), recordInstalled: (_,record) => host.writeJson("installed.json",record)},
     platform: {tasks: {notesForAgent: () => Effect.gen(function* () {

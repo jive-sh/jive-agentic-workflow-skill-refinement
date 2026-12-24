@@ -15,6 +15,10 @@ export interface IMachineCache {
 
 /** The machine a step runs on: its cache, and which models its calls run on: what every step needs beyond its task and the skills. */
 export interface IRefinementMachine {
+  readonly bindings?: {
+    readonly forChoice: import("./writer/interface").MachineWriter["forChoice"]
+    readonly jevConnector: string | undefined
+  }
   readonly writers?: import("./refinement/host").WriterSelection | undefined
   readonly cache: IMachineCache
   readonly jevModel: string

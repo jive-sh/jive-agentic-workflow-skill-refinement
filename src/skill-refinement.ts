@@ -1,3 +1,4 @@
+import { modelGroups, resources } from "./refinement/models"
 import { refinementTask } from "./task"
 
 /**
@@ -8,6 +9,8 @@ import { refinementTask } from "./task"
  */
 export const skillRefinement = {
   task: refinementTask,
+  resources,
+  modelGroups,
   endStates: ["installed", "noWinner", "noCandidate", "noLongerApplies", "judgeNotCalibrated", "failed", "checked"],
   budgets: { agents: 0, cpu: 1 },
 } as const

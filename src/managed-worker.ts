@@ -4,7 +4,7 @@ import { AgentRunner as Agents, computeResourcesOf, FileStore as Files, Tasks, t
 // The worker loop's own modules, not its index, whose file store needs `node:crypto`: this module is bundled into Convex
 // with the workflows, from the package's root.
 import { ConvexWorkflowPlatformClient, WorkflowPlatformClient } from "@jive-sh/workflow-platform/worker/platform-client.js"
-import { workOnce } from "@jive-sh/workflow-platform/worker/worker.js"
+import { workOnce, type WorkerOptions } from "@jive-sh/workflow-platform/worker/worker.js"
 import { Effect, Layer, Option } from "effect"
 import { type IMachineCache, JUDGE_BASELINES, RefinementMachine, type IRefinementMachine } from "./env"
 import { JevLive, type JevConfig } from "./jev/impl"
@@ -27,8 +27,8 @@ const functions = {
 }
 
 /**
- * The daemon supplies its machine's inference subscriptions, in the order configured there (`MachineWriter`), and its own
- * sign-in to skill-sync's service, which every step reads the skills from and Install writes them through.
+ * The daemon resolves the organization's selected writer on this machine and supplies its sign-in to the
+ * skill-sync service, which the steps read from and Install writes through.
  */
 export const managedWorkerServices = (input: {
   readonly machine: IRefinementMachine
@@ -37,17 +37,27 @@ export const managedWorkerServices = (input: {
   readonly writer: MachineWriter
   readonly writeTranscript: RunFiles["write"]
 }) => Layer.mergeAll(
-  Layer.succeed(RefinementMachine, input.machine),
+  Layer.succeed(RefinementMachine, {
+    ...input.machine,
+    jevModel: input.jev.model,
+    bindings: { forChoice: input.writer.forChoice, jevConnector: input.jev.connector },
+  }),
   JevLive(input.jev),
   SkillSyncServiceFilesLive({ request: input.skillSync }),
   Layer.effect(Agents.AgentRunner, Effect.gen(function* () {
     const writer = yield* Writer
-    return {
+    const runner = (bound?: Parameters<NonNullable<Agents.IAgentRunner["forResource"]>>[0]): Agents.IAgentRunner => ({
       *run(call) {
         if (call.files.length > 0 || (call.tools !== undefined && call.tools.kind !== "none")) {
           return yield* Effect.fail(new Agents.AgentRunFailed({ cause: "Skill refinement only supports agent calls without tools or attached files" }))
         }
-        const selected = Option.getOrElse(yield* Effect.serviceOption(SelectedWriter), () => writer)
+        const selection = yield* Effect.serviceOption(SelectedWriter)
+        const choice = Option.getOrUndefined(selection)?.choice
+        if (bound && (!choice || bound.binding.connection !== "worker" || choice.resource !== bound.resource ||
+            choice.model !== bound.model || choice.model !== bound.binding.instance)) {
+          return yield* Effect.fail(new Agents.AgentRunFailed({ cause: "The writer does not match this worker's model grant" }))
+        }
+        const selected = Option.getOrElse(selection, () => writer)
         const written = yield* Effect.gen(() => selected.write({ system: call.instructions ?? "", prompt: call.prompt })).pipe(
           Effect.mapError((cause) => new Agents.AgentRunFailed({ cause })),
         )
@@ -60,14 +70,15 @@ export const managedWorkerServices = (input: {
         })
         return {
           output: written.text,
-          agent: written.spend.model,
+          agent: choice?.model ?? written.spend.model,
           ...(written.spend.usage === undefined ? {} : { usage: written.spend.usage }),
           transcript,
           stoppedAtTurnLimit: false,
           spend: { fresh: written.spend.inputTokens, cacheWrite: written.spend.cacheWriteTokens, cacheRead: written.spend.cacheReadTokens, output: written.spend.outputTokens, requests: 1, costUsd: written.spend.costUsd },
         }
       },
-    } satisfies Agents.IAgentRunner
+    })
+    return { ...runner(), forResource: runner } satisfies Agents.IAgentRunner
   })).pipe(Layer.provide(WriterLive(input.writer))),
 )
 
@@ -84,6 +95,7 @@ export const longLivedSteps = (workflows: ReadonlyArray<Workflow.WorkflowDefinit
 export const managedWorkerTurn = (input: {
   readonly deployment: URL
   readonly worker: string
+  readonly modelOffers?: WorkerOptions["modelOffers"]
   readonly token: () => Promise<string>
   readonly filesForRun: (run: string) => RunFiles
   readonly request?: typeof fetch
@@ -124,7 +136,11 @@ export const managedWorkerTurn = (input: {
     if (files === undefined) throw new Error("Worker turn has no claimed run")
     return files
   }
-  const result = yield* Effect.gen(() => workOnce({ worker: input.worker, workflows, steps: longLivedSteps(workflows), leaseMs: 120_000 })).pipe(
+  const result = yield* Effect.gen(() => workOnce({
+    worker: input.worker, workflows, steps: longLivedSteps(workflows), leaseMs: 120_000,
+    // With no accounts to offer the worker can still take timer turns.
+    modelOffers: input.modelOffers ?? function* () { return [] },
+  })).pipe(
     Effect.provideService(WorkflowPlatformClient, new WorkerClient(client, functions)),
     // The platform replaces this with its run-bound Tasks service after claiming a step.
     Effect.provideService(Tasks.Tasks, {

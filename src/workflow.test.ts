@@ -2,9 +2,14 @@ import { fakeSkillSyncService } from "./testing/fake-skill-sync-service"
 import { SkillSyncServiceFilesLive } from "./skills/skill-sync-service"
 /** One feedback item through the whole workflow, on fakes of the services its steps declare. */
 import { afterAll, expect, test } from "bun:test"
-import { activityOfGraph, jev, OutsideServiceUnavailable } from "@jive-sh/workflow-platform"
+import { activityOfGraph, firstAvailableModel, OutsideServiceUnavailable, type SelectedModel } from "@jive-sh/workflow-platform"
 import { skillRefinement } from "./generated/skillRefinement"
-import { Option } from "effect"
+import { Effect, Option, Schema } from "effect"
+import { shaOf } from "./skills/skill-text"
+import { modelGroups } from "./refinement"
+import { managedWorkerServices } from "./managed-worker"
+import { AgentRunner } from "./platform"
+import { RefinementMachine } from "./env"
 import fs from "node:fs"
 import path from "node:path"
 import { BETTER, draftText, fakeJev, fakeWrite, RULE, runItem, setUp } from "./testing/harness"
@@ -17,7 +22,7 @@ test("activity distinguishes feedback, requeues and timer turns without changing
   expect(activity.inputs).toContainEqual(expect.objectContaining({ id: "request", name: "enqueue" }))
   expect(activity.inputs).toContainEqual(expect.objectContaining({ name: "timer", schedule: "Every 5 minutes" }))
   for (const id of ["classify", "choose", "retire", "install"]) {
-    expect(activity.steps.find(step => step.id === id)).toMatchObject({ kind: "decision", models: [jev] })
+    expect(activity.steps.find(step => step.id === id)).toMatchObject({ kind: "decision", modelGroup: "checking", models: [{ kind: "classification", name: "jev-latest" }] })
     expect(skillRefinement.graph.steps.find(step => step.id === id)?.kind).toBe("code")
   }
   expect(activity.steps.find(step => step.id === "draft")?.title).toBe("Propose skill edits")
@@ -300,4 +305,162 @@ test("another item taking the next case number never overwrites it or strands th
   expect(done.end).toBe("installed")
   expect(service.text("agentic-collaboration/evals/cases/case-03.json")).toBe(other)
   expect(service.text("agentic-collaboration/evals/cases/case-04.json")).toContain(done.fields.item)
+})
+
+const fallbackWorker = async () => {
+  const selected = firstAvailableModel({
+    group: modelGroups.drafting,
+    resolve: ({ resource }) => ({ icon: "", connector: "Backup", available: resource === "writer4" }),
+  })
+  if (!selected) throw new Error("Expected the last eligible writer")
+  expect(selected.index).toBe(3)
+  const choice = { resource: selected.resource, model: selected.model, connector: selected.connector }
+  const checking = { ...modelGroups.checking.choices[0], connector: "Classifier" }
+  const requested: SelectedModel[] = []
+  const calls: string[] = []
+  const transcripts: string[] = []
+  const reply = fakeWrite(calls)
+  const services = managedWorkerServices({
+    machine: {
+      name: "test", writerModel: choice.model, jevModel: checking.model, now: () => 0,
+      cache: { *read() { return Option.none() }, *write() {} }, baselines: { replies: [], actions: [] },
+    },
+    skillSync: async () => { throw new Error("Unexpected remote skill access") },
+    jev: { ...checking, apiKey: () => "" },
+    writer: {
+      runsOn: choice.model,
+      write: async () => { throw new Error("The default writer must never answer this claim") },
+      forChoice: offered => {
+        requested.push(offered)
+        if (offered.connector !== choice.connector || offered.resource !== choice.resource || offered.model !== choice.model) return undefined
+        return {
+          run: use => use({
+            tool: "private-account", provider: "codex", model: choice.model,
+            *write({ system, prompt }) {
+              return {
+                text: reply({ instructions: system, prompt }),
+                spend: { model: choice.model, inputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 3, costUsd: 0 },
+              }
+            },
+          }),
+        }
+      },
+    },
+    writeTranscript: async ({ name }) => { transcripts.push(name); return { name, ref: name } },
+  })
+  const { bindings, runner } = await Effect.runPromise(Effect.gen(function* () {
+    return { bindings: (yield* RefinementMachine).bindings, runner: yield* AgentRunner }
+  }).pipe(Effect.provide(services)))
+  const worker = {
+    machine: { bindings },
+    write: () => { throw new Error("Unexpected unbound writer") },
+    agentRunner: runner.forResource!({
+      resource: choice.resource, model: choice.model,
+      binding: { provider: "agentic", type: "generative-inference", connection: "worker", instance: choice.model },
+      resources: { *call() { throw new Error("Device offers do not authorize remote calls") } },
+    }),
+    modelChoice: (id: string) => skillRefinement.runnableSteps[id]?.modelGroup === "checking" ? checking : choice,
+  }
+  return { worker, choice, requested, calls, transcripts }
+}
+
+test("a fallback claim uses only the offered connector for drafts, comparisons and action grades", async () => {
+  const { skillsRoot } = setUp(root, "selected-writer")
+  const { worker, choice, requested, calls, transcripts } = await fallbackWorker()
+  const done = await runItem({ skillsRoot, ...worker })
+  expect(done.end).toBe("installed")
+  expect(requested).toEqual([choice, choice, choice, choice])
+  expect(new Set(calls)).toEqual(new Set(["draft", "reply", "judge"]))
+  expect(transcripts.length).toBe(calls.length)
+  expect(done.notes.join(" ")).not.toContain("private-account")
+  expect([...done.store.values()].join(" ")).not.toContain("private-account")
+})
+
+// Freeze the round-one records independently of the current progress writer. The 0.8.0 worker
+// persisted its own writer label on AB and had no model choice in the task or the progress file.
+test.each([
+  { from: "classify", outcome: "classified", next: "draft" },
+  { from: "draft", outcome: "drafted", next: "choose" },
+  { from: "draft", outcome: "draftAgain", next: "draft" },
+  { from: "choose", outcome: "chosen", next: "retire" },
+  { from: "retire", outcome: "retired", next: "ab" },
+  { from: "ab", outcome: "written", next: "judge" },
+])("a 0.8.0 checkpoint after $from.$outcome resumes at $next with a newly selected writer", async ({ from, outcome, next }) => {
+  const { skillsRoot, skillFile } = setUp(root, "upgrade-" + outcome)
+  const item = "legacy-feedback"
+  const classified = {
+    skill: "agentic-collaboration", section: "agentic-collaboration § 2. Replies",
+    sectionConfidence: 0.9, kind: "repeat", kindConfidence: 0.8, jevModel: "jev-1.14.0",
+  }
+  const draftedOn = shaOf(fs.readFileSync(skillFile, "utf8"))
+  const applies = outcome !== "draftAgain"
+  const candidate = { summary: "makes the rule prominent", applies, why: applies ? "applies" : "no match" }
+  const draft = { skill: classified.skill, draftedOn, file: "draft.json", candidates: [candidate] }
+  const draftBytes = draftText({ candidates: [{
+    summary: candidate.summary, edits: [{ find: applies ? RULE : "no match", replace: BETTER }],
+  }] })
+  const cases = ["case-01"]
+  const records = [
+    { key: "CALIBRATE", value: {
+      fingerprint: "legacy", agreed: 2, graded: 2, opusAgreed: 2, opusGraded: 2, actionAgreed: 0,
+      actionGraded: 0, actionBaselineAgreed: 1, actionBaselineGraded: 1, usable: true, file: "judge-calibration/legacy.json",
+    } },
+    { key: "CLASSIFY", value: classified },
+    { key: "DRAFT", value: { ...draft, costUsd: 0.01 } },
+    { key: "CHOOSE", value: { cases, considered: 3, sections: [classified.section] } },
+    { key: "RETIRE", value: { kept: cases, retired: [], quote: "reply first" } },
+    { key: "AB", value: { file: "replies.json", replies: 8, costUsd: 0.08, writer: "legacy", reused: false, currentKey: "old" } },
+  ]
+  const entries = records.slice(0, records.findIndex(record => record.key === from.toUpperCase()) + 1)
+  const progress = JSON.stringify({ entries })
+  const files: Record<string, string> = { "item.md": "reply first", "progress.json": progress }
+  if (from !== "classify") files["draft.json"] = draftBytes
+  if (from === "ab") {
+    const replies = ["case-01", `this item (${item})`].flatMap(id => [0, 1].flatMap(version => [0, 1].map(sample => ({
+      case: { id, kind: "action", his_question: "status?", original_reply: "ran a tool", his_reaction: "reply first",
+        action: { state_before: ["a thread runs"], wanted: "a reply first", went_wrong: "a tool call first" } },
+      version, sample, reply: version ? "GOOD reply first" : "bad: a tool call first", costUsd: 0.01,
+    }))))
+    files["replies.json"] = JSON.stringify(replies)
+  }
+  const fields = Schema.decodeUnknownSync(skillRefinement.task.fields)({
+    item, machine: "legacy-device", round: 1, inputs: shaOf("inputs"), classified, progressSha: shaOf(progress),
+    ...(from !== "classify" && { draft: { ...draft, sha: shaOf(draftBytes) } }),
+    ...(!["classify", "draft"].includes(from) && { chosenCases: cases }),
+  })
+  const line = skillRefinement.graph.lines.find(line => line.id === `step.${from}.${outcome}>step.${next}`)
+  expect(line?.to).toEqual({ step: next })
+  const { worker, calls } = await fallbackWorker()
+  const changed = await runItem({
+    skillsRoot, ...worker, startAt: next, fields, files: { ...files, "progress.json": progress + " " },
+  })
+  expect(changed.failure).toBe("The step records changed after the last claim")
+  expect(calls).toEqual([])
+  const done = await runItem({ skillsRoot, ...worker, startAt: next, fields, files })
+  expect(done.failure).toBeUndefined()
+  expect(done.end).toBe("installed")
+  expect(done.fields.round).toBe(applies ? 1 : 2)
+  expect(calls.filter(call => call === "draft")).toHaveLength(next === "draft" ? 1 : 0)
+  expect(calls.includes("reply")).toBe(next !== "judge")
+  expect(fs.readFileSync(skillFile, "utf8")).toContain(BETTER)
+})
+
+test("a missing or changed binding parks the claim before any call or skill edit", async () => {
+  const { skillsRoot, skillFile } = setUp(root, "stale-binding")
+  const original = fs.readFileSync(skillFile, "utf8")
+  const checking = { ...modelGroups.checking.choices[0], connector: "Classifier" }
+  const writer = { ...modelGroups.drafting.choices[0], connector: "Writer" }
+  const calls: string[] = []
+  for (const choice of [undefined, checking, writer, { ...writer, model: "wrong" }]) {
+    const result = await runItem({
+      skillsRoot, write: fakeWrite(calls), jev: fakeJev({ calls }),
+      machine: { bindings: { forChoice: () => undefined, jevConnector: checking.connector } },
+      modelChoice: () => choice,
+    })
+    expect(result.failure).toBeInstanceOf(OutsideServiceUnavailable)
+    expect(result.trace).toEqual(["calibrate"])
+    expect(result.files.map(file => file.name)).toEqual(["item.md"])
+  }
+  expect(calls).toEqual([])
+  expect(fs.readFileSync(skillFile, "utf8")).toBe(original)
 })

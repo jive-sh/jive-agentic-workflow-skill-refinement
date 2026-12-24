@@ -1,4 +1,4 @@
-import { OutsideServiceUnavailable } from "@jive-sh/workflow-platform"
+import { type AgentRunner as Agents, OutsideServiceUnavailable, type SelectedModel } from "@jive-sh/workflow-platform"
 import { Cause, Effect, Exit, Layer, Option } from "effect"
 import fs from "node:fs"
 import path from "node:path"
@@ -106,6 +106,8 @@ const START: RefinementFields = {
 export const runItem = async (input: {
   readonly skillsRoot: string
   readonly write: FakeWrite
+  readonly modelChoice?: (step: string) => SelectedModel | undefined
+  readonly agentRunner?: Agents.IAgentRunner
   readonly jev?: IJev
   readonly now?: () => number
   readonly machine?: Partial<IRefinementMachine>
@@ -145,7 +147,7 @@ export const runItem = async (input: {
   const services = Layer.mergeAll(
     Layer.succeed(RefinementMachine, machine),
     Layer.succeed(Jev, input.jev ?? fakeJev()),
-    Layer.succeed(AgentRunner, {
+    Layer.succeed(AgentRunner, input.agentRunner ?? {
       *run(call: { readonly instructions?: string; readonly prompt: string }) {
         const output = input.write({ instructions: call.instructions ?? "", prompt: call.prompt })
         if (output === "LIMITED") {
@@ -177,7 +179,7 @@ export const runItem = async (input: {
     input.before?.(at, store, files)
     const step = (skillRefinement.runnableSteps as Record<string, { readonly run: (task: any) => Generator<any, any, any> }>)[at]!
     const exit = await Effect.runPromiseExit(Effect.provide(
-      Effect.gen(() => step.run({ taskId: "t1", fields, files: [...files], notes: notes.map((note) => ({ note })), lastFingerprint: Option.none() })),
+      Effect.gen(() => step.run({ taskId: "t1", modelChoice: input.modelChoice?.(at), fields, files: [...files], notes: notes.map((note) => ({ note })), lastFingerprint: Option.none() })),
       services,
     ) as Effect.Effect<{ readonly endState: string; readonly fields?: Partial<RefinementFields>; readonly files?: ReadonlyArray<{ readonly name: string; readonly bytes: Uint8Array }>; readonly note?: string }, unknown>)
     // A failed run stops here with what it failed with, as the worker reports it to the platform.

@@ -1,11 +1,10 @@
-import { jev } from "@jive-sh/workflow-platform"
 import { Effect, Result, Schema } from "effect"
 import { readText, RefinementMachine } from "./env"
 import { checkpointFor, winnerOf } from "./install"
 import { Jev } from "./jev/interface"
 import { managedHost } from "./managed-host"
 import { AgentRunner, FileStore } from "./platform"
-import { activityOf, DraftReply, steps, titles, type Activities, type StepKey, type StepOutput } from "./refinement"
+import { activityDetails, DraftReply, modelGroups, needsClassifier, steps, titles, type Activities, type StepKey, type StepOutput } from "./refinement"
 import { InstallCheckpoint } from "./refinement/change"
 import { inputsOf, sharedInputsOf } from "./requeue"
 import { shaOf, SkillFiles } from "./skills/skill-text"
@@ -34,7 +33,7 @@ const claim = (key: StepKey, task: Task) => Effect.gen(function* () {
     progress.push(...saved.entries)
     checkpoint = saved.checkpoint
   }
-  const {runtime, machine, files, text, writes, writer, spend} = yield* managedHost(task, key === "DRAFT", checkpoint)
+  const {runtime, machine, files, text, writes, writer, spend} = yield* managedHost(task, key, checkpoint)
   let position = 0
   let completed = false
   const activity = <K extends StepKey>(name: K) => ({
@@ -128,43 +127,51 @@ const claim = (key: StepKey, task: Task) => Effect.gen(function* () {
   }
 })
 
-const display = activityOf({jev, models:[]})
-const description = (key:StepKey) => {
-  const activity = display[key]
-  return {
-    title: titles[key], description: steps[key].description,
-    ...("question" in activity && {question: activity.question}),
-    ...("effects" in activity && {effects: activity.effects}),
-  }
-}
-const decisionServices = [Jev, SkillFiles, FileStore, RefinementMachine] as const
-const agentServices = [AgentRunner, ...decisionServices] as const
+const description = (key: StepKey) => ({
+  title: titles[key], description: steps[key].description, ...activityDetails[key],
+})
+const sharedServices = [SkillFiles, FileStore, RefinementMachine] as const
+const decisionServices = [Jev, ...sharedServices] as const
+const writerServices = [AgentRunner, ...sharedServices] as const
+
+type GroupStep<Group extends "drafting" | "checking"> = {
+  [K in StepKey]: typeof steps[K]["modelGroup"] extends Group ? K : never
+}[StepKey]
+type Exit<S extends readonly [string, ...string[]]> = (next: StepKey | undefined, gone: boolean) => S[number]
 
 /** Translate the activity chosen by runFeedback to the corresponding BPMN exit. */
-const binding = <const States extends readonly string[]>(key: StepKey, endStates: States, exit: (next: StepKey | undefined, gone: boolean) => States[number]) => ({
+const binding = <const S extends readonly [string, ...string[]]>(key: StepKey, endStates: S, exit: Exit<S>) => ({
   activity: description(key),
   endStates, retries: RETRIES,
   run: function* (task: Task) {
     return yield* guarded(function* () {
-      const {next, gone, ...outcome} = yield* claim(key, task)
-      return { ...outcome, endState:exit(next,gone) }
+      const { next, gone, ...outcome } = yield* claim(key, task)
+      return { ...outcome, endState: exit(next, gone) }
     })
-  }
+  },
 })
 
-const decision = <const S extends readonly string[]>(key: StepKey, states:S, exit:(next:StepKey | undefined,gone:boolean)=>S[number]) => {
-  const bound = binding(key,states,exit)
-  return step.code({...bound, activity:{...bound.activity,kind:"decision",classifiers:[jev]}, access:{services:decisionServices}})
+const decision = <K extends GroupStep<"checking">>(key: K, exit: Exit<typeof steps[K]["endStates"]>) => {
+  const { modelGroup } = steps[key]
+  const bound = binding<typeof steps[K]["endStates"]>(key, steps[key].endStates, exit)
+  return step.code({ ...bound, modelGroup, activity: { ...bound.activity, kind: "decision" }, access: { services: decisionServices } })
 }
-const agent = <const S extends readonly string[]>(key: StepKey, states:S, exit:(next:StepKey | undefined,gone:boolean)=>S[number]) =>
-  step.agent({...binding(key,states,exit), access:{services:agentServices}})
+const agent = <K extends GroupStep<"drafting">>(key: K, exit: Exit<typeof steps[K]["endStates"]>) => {
+  const { modelGroup } = steps[key]
+  return step.agent({
+    ...binding<typeof steps[K]["endStates"]>(key, steps[key].endStates, exit), modelGroup,
+    access: needsClassifier(key)
+      ? { services: [AgentRunner, ...decisionServices] as const, resources: [modelGroups.checking.choices[0].resource] }
+      : { services: writerServices },
+  })
+}
 
-export const calibrate = agent("CALIBRATE", ["usable","notUsable","failed"], next => next ? "usable" : "notUsable")
-export const classify = decision("CLASSIFY", ["classified","failed"], () => "classified")
-export const draft = agent("DRAFT", ["drafted","covered","draftAgain","noneApplied","failed"], next =>
+export const calibrate = agent("CALIBRATE", next => next ? "usable" : "notUsable")
+export const classify = decision("CLASSIFY", () => "classified")
+export const draft = agent("DRAFT", next =>
   next === "CHOOSE" ? "drafted" : next === "AB" ? "covered" : next === "DRAFT" ? "draftAgain" : "noneApplied")
-export const choose = decision("CHOOSE", ["chosen","failed"], () => "chosen")
-export const retire = decision("RETIRE", ["retired","failed"], () => "retired")
-export const ab = agent("AB", ["written","failed"], () => "written")
-export const judge = agent("JUDGE", ["winner","draftAgain","noWinner","failed"], next => next === "INSTALL" ? "winner" : next ? "draftAgain" : "noWinner")
-export const install = decision("INSTALL", ["installed","noLongerApplies","failed"], (_,gone) => gone ? "noLongerApplies" : "installed")
+export const choose = decision("CHOOSE", () => "chosen")
+export const retire = decision("RETIRE", () => "retired")
+export const ab = agent("AB", () => "written")
+export const judge = agent("JUDGE", next => next === "INSTALL" ? "winner" : next ? "draftAgain" : "noWinner")
+export const install = decision("INSTALL", (_, gone) => gone ? "noLongerApplies" : "installed")

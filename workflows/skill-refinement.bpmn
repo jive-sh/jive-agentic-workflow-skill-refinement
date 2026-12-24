@@ -7,10 +7,10 @@
   <bpmn:message id="feedbackItem" name="feedback item" />
   <bpmn:signal id="rerunSignal" name="run again" />
   <bpmn:process id="skillRefinement" name="Skill refinement" isExecutable="true" jive:export="skillRefinement" jive:module="./src/skill-refinement.ts">
-    <bpmn:documentation>One feedback item becomes a tested change to the synced skills. Every 5 minutes, Requeue due sends parked items back when what they ran on changed. A step that Claude or Jev could not do keeps the item's place in the queue and runs again once the service can work.</bpmn:documentation>
-    <bpmn:startEvent id="itemArrives" name="a feedback item arrives" jive:kind="task" jive:schema="refinementTask" jive:resource="skill-sync" jive:eventTypes="feedback"><bpmn:outgoing>toCalibrateFirst</bpmn:outgoing><bpmn:messageEventDefinition messageRef="feedbackItem" /></bpmn:startEvent>
-    <bpmn:startEvent id="rerun" name="run again" jive:kind="request"><bpmn:outgoing>toCalibrateAgain</bpmn:outgoing><bpmn:signalEventDefinition signalRef="rerunSignal" /></bpmn:startEvent>
-    <bpmn:startEvent id="everyFiveMinutes" name="every 5 minutes" jive:kind="timer" jive:turn="requeueTurn"><bpmn:outgoing>toRequeueDue</bpmn:outgoing><bpmn:timerEventDefinition><bpmn:timeCycle xsi:type="bpmn:tFormalExpression">R/PT5M</bpmn:timeCycle></bpmn:timerEventDefinition></bpmn:startEvent>
+    <bpmn:documentation>One feedback item becomes a tested change to the synced skills. Every 5 minutes, Requeue due sends parked items back when what they ran on changed. A step that a writer or Jev could not do keeps the item's place in the queue and runs again once the service can work.</bpmn:documentation>
+    <bpmn:startEvent id="itemArrives" name="New feedback" jive:kind="task" jive:schema="refinementTask" jive:resource="skill-sync" jive:eventTypes="feedback"><bpmn:outgoing>toCalibrateFirst</bpmn:outgoing><bpmn:messageEventDefinition messageRef="feedbackItem" /></bpmn:startEvent>
+    <bpmn:startEvent id="rerun" name="Retry feedback" jive:kind="request"><bpmn:outgoing>toCalibrateAgain</bpmn:outgoing><bpmn:signalEventDefinition signalRef="rerunSignal" /></bpmn:startEvent>
+    <bpmn:startEvent id="everyFiveMinutes" name="Check parked feedback every 5 minutes" jive:kind="timer" jive:turn="requeueTurn"><bpmn:outgoing>toRequeueDue</bpmn:outgoing><bpmn:timerEventDefinition><bpmn:timeCycle xsi:type="bpmn:tFormalExpression">R/PT5M</bpmn:timeCycle></bpmn:timerEventDefinition></bpmn:startEvent>
 
     <bpmn:serviceTask id="requeueDue" name="Requeue due" jive:kind="code" jive:export="requeueDue"><bpmn:incoming>toRequeueDue</bpmn:incoming><bpmn:outgoing>toChecked</bpmn:outgoing></bpmn:serviceTask>
 
@@ -47,7 +47,7 @@
     <bpmn:endEvent id="endChecked" name="checked" jive:end="checked"><bpmn:incoming>toChecked</bpmn:incoming></bpmn:endEvent>
 
     <bpmn:sequenceFlow id="toRequeueDue" sourceRef="everyFiveMinutes" targetRef="requeueDue" />
-    <bpmn:sequenceFlow id="toChecked" sourceRef="requeueDue" targetRef="endChecked" />
+    <bpmn:sequenceFlow id="toChecked" sourceRef="requeueDue" targetRef="endChecked" jive:guard="Parked feedback checked" />
     <bpmn:sequenceFlow id="toCalibrateFirst" sourceRef="itemArrives" targetRef="calibrate" />
     <bpmn:sequenceFlow id="toCalibrateAgain" sourceRef="rerun" targetRef="calibrate" />
     <bpmn:sequenceFlow id="fromCalibrate" sourceRef="calibrate" targetRef="calibrateEnds" />
@@ -55,7 +55,7 @@
     <bpmn:sequenceFlow id="calibrateNotUsable" name="notUsable" sourceRef="calibrateEnds" targetRef="endNotCalibrated" jive:guard="Below baseline" />
     <bpmn:sequenceFlow id="calibrateFails" name="failed" sourceRef="calibrateEnds" targetRef="endFailed" />
     <bpmn:sequenceFlow id="fromClassify" sourceRef="classify" targetRef="classifyEnds" />
-    <bpmn:sequenceFlow id="classifyDone" name="classified" sourceRef="classifyEnds" targetRef="draft" />
+    <bpmn:sequenceFlow id="classifyDone" name="classified" sourceRef="classifyEnds" targetRef="draft" jive:guard="Feedback classified" />
     <bpmn:sequenceFlow id="classifyFails" name="failed" sourceRef="classifyEnds" targetRef="endFailed" />
     <bpmn:sequenceFlow id="fromDraft" sourceRef="draft" targetRef="draftEnds" />
     <bpmn:sequenceFlow id="draftDone" name="drafted" sourceRef="draftEnds" targetRef="choose" jive:guard="Edits apply" />
@@ -63,14 +63,14 @@
     <bpmn:sequenceFlow id="draftNone" name="noneApplied" sourceRef="draftEnds" targetRef="endNoCandidate" jive:guard="No applicable edits" />
     <bpmn:sequenceFlow id="draftFails" name="failed" sourceRef="draftEnds" targetRef="endFailed" />
     <bpmn:sequenceFlow id="fromChoose" sourceRef="choose" targetRef="chooseEnds" />
-    <bpmn:sequenceFlow id="chooseDone" name="chosen" sourceRef="chooseEnds" targetRef="retire" />
+    <bpmn:sequenceFlow id="chooseDone" name="chosen" sourceRef="chooseEnds" targetRef="retire" jive:guard="Examples selected" />
     <bpmn:sequenceFlow id="fromRetire" sourceRef="retire" targetRef="retireEnds" />
-    <bpmn:sequenceFlow id="retireDone" name="retired" sourceRef="retireEnds" targetRef="ab" />
+    <bpmn:sequenceFlow id="retireDone" name="retired" sourceRef="retireEnds" targetRef="ab" jive:guard="Contradictions checked" />
     <bpmn:sequenceFlow id="retireFails" name="failed" sourceRef="retireEnds" targetRef="endFailed" />
     <bpmn:sequenceFlow id="draftCovered" name="covered" sourceRef="draftEnds" targetRef="ab" jive:guard="All changed sections already covered" />
     <bpmn:sequenceFlow id="chooseFails" name="failed" sourceRef="chooseEnds" targetRef="endFailed" />
     <bpmn:sequenceFlow id="fromAb" sourceRef="ab" targetRef="abEnds" />
-    <bpmn:sequenceFlow id="abDone" name="written" sourceRef="abEnds" targetRef="judge" />
+    <bpmn:sequenceFlow id="abDone" name="written" sourceRef="abEnds" targetRef="judge" jive:guard="Replies written" />
     <bpmn:sequenceFlow id="abFails" name="failed" sourceRef="abEnds" targetRef="endFailed" />
     <bpmn:sequenceFlow id="fromJudge" sourceRef="judge" targetRef="judgeEnds" />
     <bpmn:sequenceFlow id="judgeWinner" name="winner" sourceRef="judgeEnds" targetRef="install" jive:guard="Winner" />
@@ -78,7 +78,7 @@
     <bpmn:sequenceFlow id="judgeNone" name="noWinner" sourceRef="judgeEnds" targetRef="endNoWinner" jive:guard="No winner" />
     <bpmn:sequenceFlow id="judgeFails" name="failed" sourceRef="judgeEnds" targetRef="endFailed" />
     <bpmn:sequenceFlow id="fromInstall" sourceRef="install" targetRef="installEnds" />
-    <bpmn:sequenceFlow id="installDone" name="installed" sourceRef="installEnds" targetRef="endInstalled" />
+    <bpmn:sequenceFlow id="installDone" name="installed" sourceRef="installEnds" targetRef="endInstalled" jive:guard="Edits installed" />
     <bpmn:sequenceFlow id="installGone" name="noLongerApplies" sourceRef="installEnds" targetRef="endNoLongerApplies" jive:guard="Skill changed" />
     <bpmn:sequenceFlow id="installFails" name="failed" sourceRef="installEnds" targetRef="endFailed" />
   </bpmn:process>
