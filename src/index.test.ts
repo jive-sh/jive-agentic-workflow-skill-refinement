@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { deepStrictEqual } from "node:assert/strict";
 import { activityOfGraph, problemsOf } from "@jive-sh/workflow-platform";
 import { Option, Schema } from "effect";
 import manifest from "../package.json";
@@ -76,16 +77,16 @@ test("the built package exposes the same model groups, routes and worker version
   expect(packaged.version).toBe(manifest.version)
   expect(Option.getOrThrow(managed.package).version).toBe(manifest.version)
   expect(managed.graph).toEqual(compiled.graph)
-  expect(local.modelGroups).toEqual(managed.graph.modelGroups)
-  expect(local.resources).toEqual(managed.graph.resources)
+  deepStrictEqual(local.modelGroups, managed.graph.modelGroups)
+  deepStrictEqual(local.resources, managed.graph.resources)
   const markers = { RUN_STARTS: "start", RUN_ENDS: "end", A_STEP_FAILS: "failure" }
   expect(local.graph({ ...markers, compiled: managed.graph })).toEqual(refinement.graph({ ...markers, compiled: compiled.graph }))
 })
 
 test("the local steps and the compiled workflow share every model assignment, outcome and queue label", () => {
   const { graph } = compiled
-  expect(graph.resources).toEqual(refinement.resources)
-  expect(graph.modelGroups).toEqual(refinement.modelGroups)
+  deepStrictEqual(graph.resources, refinement.resources)
+  deepStrictEqual(graph.modelGroups, refinement.modelGroups)
   expect(graph.modelGroups?.["drafting"]?.choices.map(choice => choice.resource)).toEqual(["writer1", "writer2", "writer3", "writer4"])
   for (const name of ["writer1", "writer2", "writer3", "writer4"]) {
     expect(graph.resources?.[name]?.permissions).toEqual(["generate"])

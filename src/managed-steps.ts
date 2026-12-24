@@ -132,7 +132,6 @@ const description = (key: StepKey) => ({
 })
 const sharedServices = [SkillFiles, FileStore, RefinementMachine] as const
 const decisionServices = [Jev, ...sharedServices] as const
-const writerServices = [AgentRunner, ...sharedServices] as const
 
 type GroupStep<Group extends "drafting" | "checking"> = {
   [K in StepKey]: typeof steps[K]["modelGroup"] extends Group ? K : never
@@ -158,11 +157,13 @@ const decision = <K extends GroupStep<"checking">>(key: K, exit: Exit<typeof ste
 }
 const agent = <K extends GroupStep<"drafting">>(key: K, exit: Exit<typeof steps[K]["endStates"]>) => {
   const { modelGroup } = steps[key]
+  const classifier = needsClassifier(key)
   return step.agent({
     ...binding<typeof steps[K]["endStates"]>(key, steps[key].endStates, exit), modelGroup,
-    access: needsClassifier(key)
-      ? { services: [AgentRunner, ...decisionServices] as const, resources: [modelGroups.checking.choices[0].resource] }
-      : { services: writerServices },
+    access: {
+      services: [AgentRunner, ...(classifier ? decisionServices : sharedServices)],
+      resources: classifier ? [modelGroups.checking.choices[0].resource] : [],
+    },
   })
 }
 
