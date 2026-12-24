@@ -117,7 +117,8 @@ export const managedHost = (task: Task, key: StepKey, checkpoint?: import("./ref
     writeWithSpend: (selected, _, request) => {
       const call = Effect.gen(() => writer.write(request))
       const metered = (backend: IWriter) => Effect.provideService(call, SelectedWriter, {
-        choice: task.modelChoice, write: input => backend.write(input),
+        ...(task.modelChoice === undefined ? {} : { choice: task.modelChoice }),
+        write: input => backend.write(input),
       })
       if (selected !== writer) return metered(selected)
       // Draft calls the default writer directly. Comparisons and action grading already select a whole batch.

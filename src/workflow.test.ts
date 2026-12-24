@@ -9,6 +9,7 @@ import { shaOf } from "./skills/skill-text"
 import { modelGroups } from "./refinement"
 import { managedWorkerServices } from "./managed-worker"
 import { AgentRunner } from "./platform"
+import { SelectedWriter } from "./writer/impl"
 import { RefinementMachine } from "./env"
 import fs from "node:fs"
 import path from "node:path"
@@ -317,6 +318,7 @@ const fallbackWorker = async () => {
   const choice = { resource: selected.resource, model: selected.model, connector: selected.connector }
   const checking = { ...modelGroups.checking.choices[0], connector: "Classifier" }
   const requested: SelectedModel[] = []
+  const selections: Array<typeof SelectedWriter.Service> = []
   const calls: string[] = []
   const transcripts: string[] = []
   const reply = fakeWrite(calls)
@@ -337,6 +339,7 @@ const fallbackWorker = async () => {
           run: use => use({
             tool: "private-account", provider: "codex", model: choice.model,
             *write({ system, prompt }) {
+              selections.push(Option.getOrThrow(yield* Effect.serviceOption(SelectedWriter)))
               return {
                 text: reply({ instructions: system, prompt }),
                 spend: { model: choice.model, inputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 3, costUsd: 0 },
@@ -361,15 +364,36 @@ const fallbackWorker = async () => {
     }),
     modelChoice: (id: string) => skillRefinement.runnableSteps[id]?.modelGroup === "checking" ? checking : choice,
   }
-  return { worker, choice, requested, calls, transcripts }
+  return { worker, runner, choice, requested, selections, calls, transcripts }
 }
+
+test("a legacy comparison without a model choice omits the key and still meters every reply", async () => {
+  const { skillsRoot } = setUp(root, "legacy-comparison")
+  const ready = await runItem({ skillsRoot, write: fakeWrite(), until: "retire" })
+  expect(ready.outcome).toBe("retired")
+  const { worker, runner, choice, selections, calls, transcripts } = await fallbackWorker()
+  const writers = worker.machine.bindings?.forChoice?.(choice)
+  if (!writers) throw new Error("Expected a comparison writer")
+  const done = await runItem({
+    skillsRoot, write: worker.write, machine: { writers }, startAt: "ab", until: "ab",
+    fields: ready.fields, files: Object.fromEntries(ready.files.map(file => [file.name, ready.store.get(file.ref)!])),
+    agentRunner: runner,
+  })
+  expect(done.outcome).toBe("written")
+  expect(calls.length).toBeGreaterThan(0)
+  expect(selections).toHaveLength(calls.length)
+  for (const selected of selections) expect(Object.hasOwn(selected, "choice")).toBe(false)
+  expect(transcripts).toHaveLength(calls.length)
+})
 
 test("a fallback claim uses only the offered connector for drafts, comparisons and action grades", async () => {
   const { skillsRoot } = setUp(root, "selected-writer")
-  const { worker, choice, requested, calls, transcripts } = await fallbackWorker()
+  const { worker, choice, requested, selections, calls, transcripts } = await fallbackWorker()
   const done = await runItem({ skillsRoot, ...worker })
   expect(done.end).toBe("installed")
   expect(requested).toEqual([choice, choice, choice, choice])
+  expect(selections).toHaveLength(calls.length)
+  for (const selected of selections) expect(selected.choice).toEqual(choice)
   expect(new Set(calls)).toEqual(new Set(["draft", "reply", "judge"]))
   expect(transcripts.length).toBe(calls.length)
   expect(done.notes.join(" ")).not.toContain("private-account")
