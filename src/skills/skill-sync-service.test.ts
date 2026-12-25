@@ -140,7 +140,7 @@ test("a second index read asks only for the changes after its cursor and gives w
   const { service, asked, layer, nextRun } = serviceOf("cursor", { pageSize: 2 })
   const first = await withFiles(layer, readAll)
   expect(Result.isSuccess(first)).toBe(true)
-  const cursor = indexReads(asked).at(-1)
+  const cursor = indexReads(asked).at(-1)!
   expect(cursor).not.toBe("/files?since=0")
   const atUnchanged = asked.length
   expect(await withFiles(layer, readAll)).toEqual(first)
