@@ -4,7 +4,8 @@
  * skills folder and no particular machine. Every machine's skill-sync daemon then pulls what was installed.
  */
 import { OutsideServiceUnavailable } from '@jive-sh/workflow-platform';
-import { Effect, Equal, Layer, Option, Schema } from 'effect';
+import { Effect, Equal, Layer, Option, Result, Schema } from 'effect';
+import type { IMachineCache } from '../env';
 import { type CaseFile, type Installed, isSkillName, type ISkillFiles, type ListedSkill, sectionsOf, shaOf, SkillChangedError, SkillFiles, SkillFilesError, type SkillSection, skillsTextShaOf, type SkillText, syncedEditOf, UNDELETABLE_SKILLS, words } from './skill-text';
 
 /**
@@ -17,6 +18,17 @@ export type SkillSyncServiceRequest = (path: string, init?: RequestInit) => Prom
 const FilesPage = Schema.Struct({ cursor: Schema.Finite, files: Schema.Array(Schema.Struct({ path: Schema.String, hash: Schema.NullOr(Schema.String) })) });
 const SkillsList = Schema.Struct({ skills: Schema.Array(Schema.Struct({ name: Schema.String, files: Schema.Finite, editedAt: Schema.NullOr(Schema.Finite), editedBy: Schema.NullOr(Schema.String) })) });
 const Refused = Schema.Struct({ currentHash: Schema.NullOr(Schema.String) });
+
+/**
+ * What this machine keeps of the service, so a read asks only for what changed: the index as of its cursor, and each
+ * file's content under its hash. Content is addressed by its hash, so a kept copy that still hashes to it is the service's.
+ */
+const KEPT_INDEX = 'skill-sync-service/index.json';
+const keptContent = (hash: string) => `skill-sync-service/content/${hash}`;
+const SHA256 = /^[a-f0-9]{64}$/;
+const decodeKeptIndex = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({ cursor: Schema.Finite, files: Schema.Record(Schema.String, Schema.String) })));
+interface IndexAt { readonly cursor: number; readonly files: ReadonlyMap<string, string> }
+const NOTHING_READ: IndexAt = { cursor: 0, files: new Map() };
 
 /** Where the A/B cases are, in the synced skills. */
 const CASES = 'agentic-collaboration/evals/cases/';
@@ -295,7 +307,8 @@ export abstract class IndexedSkillFiles implements ISkillFiles {
 }
 
 class SkillSyncServiceFiles extends IndexedSkillFiles {
-  constructor(private readonly request: SkillSyncServiceRequest) { super(); }
+  private maybeIndexRead: Option.Option<IndexAt> = Option.none();
+  constructor(private readonly request: SkillSyncServiceRequest, private readonly cache: IMachineCache) { super(); }
 
   private *getJson<S extends Schema.Top>(what: string, path: string, schema: S): Effect.fn.Return<S['Type'], SkillFilesError, S['DecodingServices']> {
     const response = yield* Effect.tryPromise({ try: () => this.request(path), catch: transport(what) });
@@ -304,30 +317,57 @@ class SkillSyncServiceFiles extends IndexedSkillFiles {
     return yield* Effect.mapError(Schema.decodeUnknownEffect(schema)(body), failure(what));
   }
 
-  /** Every file the service holds now, by path, with its content's hash: deleted files are left out. */
+  /**
+   * Every file the service holds now, by path, with its content's hash: deleted files are left out. Only the changes after
+   * the index this machine last read are asked for; every change gets a new cursor and a deletion is one too, so applying
+   * them gives what reading from the start would.
+   */
   protected *index(): Effect.fn.Return<ReadonlyMap<string, string>, SkillFilesError> {
-    const files = new Map<string, string>();
-    for (let since = 0; ;) {
+    const known = Option.isSome(this.maybeIndexRead) ? this.maybeIndexRead.value : yield* this.keptIndex();
+    // A copy, so an index a caller already holds stays the one it read.
+    const files = new Map(known.files);
+    let since = known.cursor;
+    for (;;) {
       const page = yield* this.getJson('the synced files could not be listed', `/files?since=${since}`, FilesPage);
       // The service decides a page's size, so only an empty page is the end.
-      if (page.files.length === 0) return files;
+      if (page.files.length === 0) break;
       for (const file of page.files) {
         if (file.hash === null) files.delete(file.path);
         else files.set(file.path, file.hash);
       }
       since = page.cursor;
     }
+    this.maybeIndexRead = Option.some({ cursor: since, files });
+    if (since !== known.cursor) yield* this.cache.write({ key: KEPT_INDEX, text: JSON.stringify({ cursor: since, files: Object.fromEntries(files) }) });
+    return files;
+  }
+
+  /** The index as this machine last read it; none when it has none or its copy can't be read, so it is read from the start. */
+  private *keptIndex(): Effect.fn.Return<IndexAt> {
+    const maybeText = yield* this.cache.read(KEPT_INDEX);
+    if (Option.isNone(maybeText)) return NOTHING_READ;
+    const decoded = yield* Effect.result(decodeKeptIndex(maybeText.value));
+    return Result.isSuccess(decoded) ? { cursor: decoded.success.cursor, files: new Map(Object.entries(decoded.success.files)) } : NOTHING_READ;
   }
 
   protected *listed(): Effect.fn.Return<ReadonlyArray<ListedSkill>, SkillFilesError> {
     return (yield* this.getJson('the synced list could not be read', '/skills', SkillsList)).skills;
   }
 
+  /** The content held under `hash`, downloaded only when this machine has no copy that still hashes to it. */
   protected *content(path: string, hash: string): Effect.fn.Return<string, SkillFilesError> {
+    const keepable = SHA256.test(hash);
+    if (keepable) {
+      const maybeKept = yield* this.cache.read(keptContent(hash));
+      if (Option.isSome(maybeKept) && shaOf(maybeKept.value) === hash) return maybeKept.value;
+    }
     const what = `${path} could not be read`;
     const response = yield* Effect.tryPromise({ try: () => this.request(`/content/${hash}`), catch: transport(what) });
     if (!response.ok) return yield* Effect.fail(httpFailure(what, response.status));
-    return yield* Effect.tryPromise({ try: () => response.text(), catch: transport(what) });
+    const text = yield* Effect.tryPromise({ try: () => response.text(), catch: transport(what) });
+    // A file whose bytes aren't text (its hash is over the bytes) is never kept, so it is downloaded each time as before.
+    if (keepable && shaOf(text) === hash) yield* this.cache.write({ key: keptContent(hash), text });
+    return text;
   }
 
   /**
@@ -376,4 +416,6 @@ class SkillSyncServiceFiles extends IndexedSkillFiles {
   }
 }
 
-export const SkillSyncServiceFilesLive = (input: { readonly request: SkillSyncServiceRequest }) => Layer.succeed(SkillFiles, new SkillSyncServiceFiles(input.request));
+/** `cache` is the machine's own (`IRefinementMachine.cache`): what is kept there may be deleted at any time. */
+export const SkillSyncServiceFilesLive = (input: { readonly request: SkillSyncServiceRequest; readonly cache: IMachineCache }) =>
+  Layer.succeed(SkillFiles, new SkillSyncServiceFiles(input.request, input.cache));

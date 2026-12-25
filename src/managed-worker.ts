@@ -43,7 +43,7 @@ export const managedWorkerServices = (input: {
     bindings: { forChoice: input.writer.forChoice, jevConnector: input.jev.connector },
   }),
   JevLive(input.jev),
-  SkillSyncServiceFilesLive({ request: input.skillSync }),
+  SkillSyncServiceFilesLive({ request: input.skillSync, cache: input.machine.cache }),
   Layer.effect(Agents.AgentRunner, Effect.gen(function* () {
     const writer = yield* Writer
     const runner = (bound?: Parameters<NonNullable<Agents.IAgentRunner["forResource"]>>[0]): Agents.IAgentRunner => ({

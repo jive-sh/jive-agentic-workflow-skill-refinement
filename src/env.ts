@@ -6,7 +6,7 @@ import OPUS_JUDGE_ORIGINAL from "./evals/opus-judge-original.json"
 import { judgeVersion } from "./evals/cases"
 import { OutsideServiceUnavailable } from "@jive-sh/workflow-platform"
 
-/** A machine's own cache of what a step worked out once (the judge's calibration, each A/B case's section), never synced. */
+/** A machine's own cache of what a step worked out once (the judge's calibration, each A/B case's section) and of what it last read from skill-sync's service, never synced. */
 export interface IMachineCache {
   /** The text kept under `key` (a path of plain words, such as `judge-calibration/<hash>.json`), if any. */
   read(key: string): Effect.fn.Return<Option.Option<string>>

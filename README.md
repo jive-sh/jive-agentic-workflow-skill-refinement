@@ -44,6 +44,11 @@ checks the returned resource, exact model and public connector name against the 
 resolves that one subscription for the claim. `JevConfig.connector` identifies the classifier binding.
 Credentials and private account paths stay on the machine. With no offers, the timer can still run.
 
+The steps read the skills and A/B cases from the skill-sync service. The managed worker keeps the service's file
+index, with its cursor, and each file's content under its hash in the daemon's `cacheRoot`. A later read, in the same
+turn or the next, asks only for index changes after that cursor and downloads only content it doesn't hold. A kept
+copy that no longer matches its hash is downloaded again. Deleting the folder only makes the next read start over.
+
 Every comparison uses one writer for the current text and all candidates. The worker records transcripts and
 reported spend through `AgentRunner`. A writer can supply measured subscription usage independently of token cost.
 If a binding disappears or a service is unavailable, `OutsideServiceUnavailable` preserves the item's queue

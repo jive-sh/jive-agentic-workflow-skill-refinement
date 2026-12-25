@@ -19,6 +19,10 @@ import type { RefinementFields } from "../task"
 export const RULE = "- Reply before any tool call."
 export const BETTER = "- **Reply before any tool call.** BETTER-RULE"
 
+/** The folder of the cache of the machine a test's steps run on, beside its skills folder (`setUp`), as `runItem` gives them. */
+export const machineCacheFolder = (skillsRoot: string) => path.join(path.dirname(skillsRoot), "cache")
+export const machineCache = (skillsRoot: string) => folderCache(machineCacheFolder(skillsRoot))
+
 /** A skills folder with one skill, its cases and the skill that owns the process. */
 export const setUp = (root: string, name: string) => {
   const skillsRoot = path.join(root, name, "skills")
@@ -134,7 +138,7 @@ export const runItem = async (input: {
   for (const [name, text] of Object.entries(input.files ?? { "item.md": 'His words: "reply first". What drew it: I ran a tool before replying.' })) put(name, text)
   const now = input.now ?? (() => Date.now() / 1000)
   const machine: IRefinementMachine = {
-    cache: folderCache(path.join(path.dirname(input.skillsRoot), "cache")),
+    cache: machineCache(input.skillsRoot),
     jevModel: "jev-latest",
     writerModel: "claude-opus-5-5",
     name: "testbox",

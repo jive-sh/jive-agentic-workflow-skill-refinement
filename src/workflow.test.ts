@@ -13,7 +13,7 @@ import { SelectedWriter } from "./writer/impl"
 import { RefinementMachine } from "./env"
 import fs from "node:fs"
 import path from "node:path"
-import { BETTER, draftText, fakeJev, fakeWrite, RULE, runItem, setUp } from "./testing/harness"
+import { BETTER, draftText, fakeJev, fakeWrite, machineCache, RULE, runItem, setUp } from "./testing/harness"
 
 const root = path.join(import.meta.dir, "../.synctest", `workflow-${Date.now().toString(36)}`)
 
@@ -204,13 +204,13 @@ test("an item's draft or verdict file that isn't the one its steps recorded inst
 test("an install resumes after another worker lost the write response, without a second edit or case", async () => {
   const { skillsRoot } = setUp(root, "lost-write")
   const service = fakeSkillSyncService({skillsRoot})
-  const layer = SkillSyncServiceFilesLive({request:service.request})
+  const layer = SkillSyncServiceFilesLive({cache:machineCache(skillsRoot), request:service.request})
   const ready = await runItem({skillsRoot, write:fakeWrite(), skillFiles:layer, until:"judge"})
   expect(ready.outcome).toBe("winner")
   const files = Object.fromEntries(ready.files.map(f => [f.name, ready.store.get(f.ref)!]))
   const resume = {skillsRoot, startAt:"install", write:fakeWrite(), fields:ready.fields, files}
   let lost = false
-  const failure = await runItem({...resume, skillFiles:SkillSyncServiceFilesLive({request:async (url,init) => {
+  const failure = await runItem({...resume, skillFiles:SkillSyncServiceFilesLive({cache:machineCache(skillsRoot), request:async (url,init) => {
     const response = await service.request(url,init)
     if (!lost && init?.method === "PUT" && url === "/files") {
       lost = true
@@ -243,7 +243,7 @@ test("one candidate changes two skills and retires only the contradicted example
       ]}],
     }) : fakeWrite()(call)
   const jev = fakeJev()
-  const result = await runItem({skillsRoot, write, skillFiles:SkillSyncServiceFilesLive({request:service.request}),
+  const result = await runItem({skillsRoot, write, skillFiles:SkillSyncServiceFilesLive({cache:machineCache(skillsRoot), request:service.request}),
     jev: { *ask(input) {
       const answer = yield* jev.ask(input)
       if (!("contradicts" in input.questions) || !JSON.stringify(input.state).includes("a tool call first")) return answer
@@ -269,7 +269,7 @@ test("a missing handover file blocks the draft before any writer sees incomplete
 
 test("a temporary Skill Sync outage leaves the item retryable with the service's reason", async () => {
   const {skillsRoot} = setUp(root, "unavailable-skill-sync")
-  const done = await runItem({skillsRoot, write:fakeWrite(), skillFiles:SkillSyncServiceFilesLive({
+  const done = await runItem({skillsRoot, write:fakeWrite(), skillFiles:SkillSyncServiceFilesLive({cache:machineCache(skillsRoot),
     request: async () => new Response("busy", {status:503}),
   })})
   expect(done.failure).toBeInstanceOf(OutsideServiceUnavailable)
@@ -282,7 +282,7 @@ test("a concurrent edit to a candidate's example survives the installer's outer 
   const example = "agentic-collaboration/examples/existing.md"
   service.edit(example, "original")
   const done = await runItem({
-    skillsRoot, skillFiles:SkillSyncServiceFilesLive({request:service.request}),
+    skillsRoot, skillFiles:SkillSyncServiceFilesLive({cache:machineCache(skillsRoot), request:service.request}),
     write:call => {
       if (!call.prompt.includes('Return only JSON: {"candidates"')) return fakeWrite()(call)
       const draft = JSON.parse(draftText())
@@ -300,7 +300,7 @@ test("another item taking the next case number never overwrites it or strands th
   const service = fakeSkillSyncService({skillsRoot})
   const other = service.text("agentic-collaboration/evals/cases/case-02.json")!.replace("case-02","case-03")
   const done = await runItem({
-    skillsRoot, skillFiles:SkillSyncServiceFilesLive({request:service.request}), write:fakeWrite(),
+    skillsRoot, skillFiles:SkillSyncServiceFilesLive({cache:machineCache(skillsRoot), request:service.request}), write:fakeWrite(),
     before: step => { if (step === "install") service.edit("agentic-collaboration/evals/cases/case-03.json",other) },
   })
   expect(done.end).toBe("installed")
