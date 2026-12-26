@@ -27,10 +27,10 @@ export const rerunOf = (input: { readonly inputs: string | null; readonly curren
  */
 export const requeueTurn = { item: "", machine: "" }
 
-/** The ends a parked item can be sent back from, and the event it is sent back through. */
 // The organization accepts at most 50 other task writes per completion (worker-access/limits.ts).
 const MAX_REQUEUES = 50
-const PARKED = ["noWinner", "noCandidate", "noLongerApplies", "judgeNotCalibrated", "failed"] as const
+/** The ends a parked item can be sent back from. A retracted item's end is never one: it stays retracted. */
+export const parkedEnds = ["noWinner", "noCandidate", "noLongerApplies", "judgeNotCalibrated", "failed"] as const
 
 /**
  * Where items an outside service stopped waited until 0.5.0, when such a run became a failed run the platform counts as no
@@ -66,7 +66,7 @@ export const requeueDue = step.code({
     const sendBack = (taskId: string, why: string) => {
       others.push({ workflow: "skillRefinement", taskId, note: `sent back to be run again: ${why}`, requeue: { event: "request" } })
     }
-    for (const end of PARKED) {
+    for (const end of parkedEnds) {
       for (const parked of yield* tasks.find({ workflow: "skillRefinement", at: { end }, limit: 200 })) {
         const fields = parked.fields as { readonly inputs?: string | null }
         const why = rerunOf({ inputs: fields.inputs ?? null, currentInputs: inputsOf(yield* readText(parked.files, "item.md"), sharedInputs) })

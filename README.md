@@ -12,6 +12,19 @@ against past feedback. Every five minutes, Skill refinement › Retry eligible i
 the request input when their inputs change. The timer uses an empty item and machine for its own turn and finishes
 at `checked`. Feedback tasks still require both fields. The agent budget starts at zero.
 
+An item handed over by mistake is retracted with `skill-sync retract <item>`. The organization finds the item's task
+and withdraws it to the `retracted` end, through the platform's `tasks.withdraw`. No line leads to that end and none
+leaves it, and Retry eligible items never sends an item back from it. [`retraction`](src/skill-refinement.ts) exports
+the end, and the ends an item is kept at instead. `installed` is the one such end: an installed item already changed
+the synced skills, so its retraction is refused. An item in Skill refinement › Install, which writes the skills, can't
+be withdrawn until that step ends. An item in any other step ends at `retracted` when that step's run ends.
+Three steps write outside the workflow before Install. `retraction.changesThatStay` says, in plain words, what each one
+leaves in place. The answer to a retraction names every such step that already ran for the item:
+- Skill refinement › Choose examples records the section Jev placed a case in, in that case's own file. The section
+  holds for every item, so it stays.
+- Skill refinement › Retire cases moves the cases the item contradicts to the retired cases. They stay retired.
+- Skill refinement › Install may stop part way. The files it wrote before stopping stay as written.
+
 Each step declares a nonempty `endStates` tuple. An outcome ID identifies the queue leaving the step. In BPMN,
 the sequence flow's `name` selects that ID at a gateway and `jive:guard` supplies its display label. The start
 event's `name` labels the input queue. For example, the `draftAgain` outcome of Skill refinement › Judge sends the

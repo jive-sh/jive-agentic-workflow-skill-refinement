@@ -45,6 +45,7 @@
     <bpmn:endEvent id="endFailed" name="failed" jive:end="failed"><bpmn:incoming>calibrateFails</bpmn:incoming><bpmn:incoming>classifyFails</bpmn:incoming><bpmn:incoming>draftFails</bpmn:incoming><bpmn:incoming>chooseFails</bpmn:incoming><bpmn:incoming>retireFails</bpmn:incoming><bpmn:incoming>abFails</bpmn:incoming><bpmn:incoming>judgeFails</bpmn:incoming><bpmn:incoming>installFails</bpmn:incoming></bpmn:endEvent>
 
     <bpmn:endEvent id="endChecked" name="checked" jive:end="checked"><bpmn:incoming>toChecked</bpmn:incoming></bpmn:endEvent>
+    <bpmn:endEvent id="endRetracted" name="retracted" jive:end="retracted"><bpmn:documentation>Where the organization withdraws an item handed over by mistake (`retraction`): no line reaches it, and none leaves it.</bpmn:documentation></bpmn:endEvent>
 
     <bpmn:sequenceFlow id="toRequeueDue" sourceRef="everyFiveMinutes" targetRef="requeueDue" />
     <bpmn:sequenceFlow id="toChecked" sourceRef="requeueDue" targetRef="endChecked" jive:guard="Parked feedback checked" />

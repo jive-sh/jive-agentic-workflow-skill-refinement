@@ -5,7 +5,8 @@ import { Option, Schema } from "effect";
 import manifest from "../package.json";
 import { Jev } from "./jev/interface";
 import { AgentRunner } from "./platform";
-import { refinement, calibrate, classify, draft, choose, retire, ab, judge, install, requeueDue, refinementTask, skillRefinement } from "./index";
+import { refinement, calibrate, classify, draft, choose, retire, ab, judge, install, requeueDue, refinementTask, retraction, skillRefinement } from "./index";
+import { parkedEnds } from "./requeue";
 import { skillRefinement as compiled } from "./generated/skillRefinement";
 
 test("every step gives up at failed after its own failures, and has no end of its own for an outside service's", () => {
@@ -19,6 +20,26 @@ test("every step gives up at failed after its own failures, and has no end of it
 test("only steps that write or judge text with a model take the agent budget", () => {
   const agents = [calibrate, classify, draft, choose, retire, ab, judge, install].filter((s) => s.kind === "agent").map((s) => s === calibrate ? "calibrate" : s === draft ? "draft" : s === ab ? "ab" : "judge");
   expect(agents.sort()).toEqual(["ab", "calibrate", "draft", "judge"]);
+});
+
+test("a retracted item ends at retracted, which no line leaves, no event resumes and Requeue due never sends back", () => {
+  const graph = compiled.graph;
+  expect(retraction).toMatchObject({ endState: "retracted", keepWhenEndedAs: ["installed"] });
+  expect(graph.endStates).toContain(retraction.endState);
+  expect(graph.lines.some((line) => "end" in line.from && line.from.end === retraction.endState)).toBe(false);
+  expect(graph.events.some((event) => event.kind === "change")).toBe(false);
+  expect(parkedEnds).not.toContain(retraction.endState);
+  for (const kept of retraction.keepWhenEndedAs) expect(graph.endStates).toContain(kept);
+});
+
+test("every step that changes something outside the workflow says, in plain words, what of it stays after a retraction", () => {
+  const actingOutside = compiled.graph.steps
+    .filter((step) => (step.activity?.effects ?? []).some((effect) => effect.op === "action"))
+    .map((step) => step.id)
+    .sort();
+  expect(actingOutside).toEqual(["choose", "install", "retire"]);
+  expect(Object.keys(retraction.changesThatStay).sort()).toEqual(actingOutside);
+  expect(retraction.changesThatStay.retire).toBe("the A/B cases it retired stay retired");
 });
 
 test("the workflow starts with no agents, so a deploy runs nothing until an owner raises the limit", () => {
