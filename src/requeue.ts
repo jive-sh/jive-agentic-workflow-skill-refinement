@@ -1,3 +1,5 @@
+import { type OtherTaskWrite, Tasks as TasksModule, Workflow } from "@jive-sh/workflow-platform"
+import { Option, pipe } from "effect"
 import { FileStore, Tasks } from "./platform"
 import { step } from "./steps-shared"
 import { draftVersion } from "./refinement"
@@ -46,35 +48,41 @@ const RETIRED_WAITING_ON_SERVICE = "waitingOnService"
  * never counts it as a changed input.
  */
 export const requeueDue = step.code({
-  activity: {
+  ...Workflow.STEP_DEFAULTS,
+  maybeActivity: Option.some({
+    ...Workflow.ACTIVITY_DEFAULTS,
     title: "Retry eligible items",
     description: "Requeue parked items when their inputs have changed.",
     effects: [
       { op: "enqueue", target: "skillRefinement" },
     ],
-  },
+  }),
   endStates: ["checked"],
-  access: { services: [SkillFiles, RefinementMachine, Tasks, FileStore], tasks: { read: ["skillRefinement"], write: ["skillRefinement"] } },
+  access: { ...Workflow.NO_ACCESS, services: [SkillFiles, RefinementMachine, Tasks, FileStore], tasks: { read: ["skillRefinement"], write: ["skillRefinement"] } },
   run: function* () {
     const machine = yield* RefinementMachine
     const tasks = yield* Tasks
     const files = yield* SkillFiles
-    if (!(yield* files.syncedUp())) return { endState: "checked" as const, note: "this machine's skills aren't up to date with the synced list; nothing is compared" }
+    if (!(yield* files.syncedUp())) return pipe(Workflow.outcome("checked"), Workflow.withNote("this machine's skills aren't up to date with the synced list; nothing is compared"))
     const sharedInputs = sharedInputsOf({ machine, skillsSha: yield* files.textSha() })
-    const others: Array<{ readonly workflow: string; readonly taskId: string; readonly note: string; readonly requeue: { readonly event: string } }> = []
-    const complete = () => ({endState: "checked" as const, others, note: `${others.length} parked items sent back`})
+    const others: Array<OtherTaskWrite> = []
+    const complete = () => pipe(Workflow.outcome("checked"), Workflow.withOthers(others), Workflow.withNote(`${others.length} parked items sent back`))
     const sendBack = (taskId: string, why: string) => {
-      others.push({ workflow: "skillRefinement", taskId, note: `sent back to be run again: ${why}`, requeue: { event: "request" } })
+      others.push(pipe(
+        Workflow.writeTo({ taskId, note: `sent back to be run again: ${why}` }),
+        Workflow.inWorkflow("skillRefinement"),
+        Workflow.requeuedBy("request"),
+      ))
     }
     for (const end of PARKED) {
-      for (const parked of yield* tasks.find({ workflow: "skillRefinement", at: { end }, limit: 200 })) {
+      for (const parked of yield* tasks.find({ ...TasksModule.FIND_DEFAULTS, maybeWorkflow: Option.some("skillRefinement"), maybeAt: Option.some({ end }), limit: 200 })) {
         const fields = parked.fields as { readonly inputs?: string | null }
         const why = rerunOf({ inputs: fields.inputs ?? null, currentInputs: inputsOf(yield* readText(parked.files, "item.md"), sharedInputs) })
         if (why !== undefined) sendBack(parked.taskId, why)
         if (others.length === MAX_REQUEUES) return complete()
       }
     }
-    for (const parked of yield* tasks.find({ workflow: "skillRefinement", at: { end: RETIRED_WAITING_ON_SERVICE }, limit: MAX_REQUEUES - others.length })) {
+    for (const parked of yield* tasks.find({ ...TasksModule.FIND_DEFAULTS, maybeWorkflow: Option.some("skillRefinement"), maybeAt: Option.some({ end: RETIRED_WAITING_ON_SERVICE }), limit: MAX_REQUEUES - others.length })) {
       sendBack(parked.taskId, `it waited at ${RETIRED_WAITING_ON_SERVICE}, which 0.5.0 retired`)
     }
     return complete()

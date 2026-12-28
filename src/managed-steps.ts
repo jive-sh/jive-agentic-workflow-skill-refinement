@@ -1,4 +1,5 @@
-import { Effect, Result, Schema } from "effect"
+import { type StepOutcome, Workflow } from "@jive-sh/workflow-platform"
+import { Effect, Option, Result, Schema } from "effect"
 import { readText, RefinementMachine } from "./env"
 import { checkpointFor, winnerOf } from "./install"
 import { Jev } from "./jev/interface"
@@ -83,7 +84,13 @@ const claim = (key: StepKey, task: Task) => Effect.gen(function* () {
   if (Result.isFailure(result)) {
     if (result.failure instanceof Next) next = result.failure.key
     else if (key === "INSTALL" && typeof result.failure === "string" && result.failure.includes("no longer applies")) {
-      return { next, gone: true, note: result.failure, fields: {}, files: [] }
+      const failureNote = result.failure
+      return {
+        next,
+        gone: true,
+        report: <const End extends string>(endState: End): StepOutcome<End, RefinementFields> =>
+          Workflow.withNote(failureNote)(Workflow.outcome(endState)),
+      }
     } else return yield* Effect.fail(result.failure)
   }
   if (!completed) return yield* Effect.fail("The claim ran no activity")
@@ -97,39 +104,57 @@ const claim = (key: StepKey, task: Task) => Effect.gen(function* () {
   }
   const saved = JSON.stringify({entries:progress, checkpoint})
   writes.set(progressFile, saved)
-  let fields: Partial<RefinementFields> = {}
+  const progressSha = shaOf(saved)
   const note = <K extends StepKey>(name: K) => {
     const reason: (output: StepOutput<K>) => string = steps[name].reason as (output: StepOutput<K>) => string
     return reason(recorded(name))
   }
-  if (key === "CALIBRATE") fields = {
-    round: 1, inputs: inputsOf(yield* text("item.md"), sharedInputsOf({machine, skillsSha: yield* files.textSha()})),
-    classified:null, draft:null, chosenCases:null, previousWhy:null, currentText:null, ranked:null, installed:null,
+  const noteText = [note(key), spend.line].filter(Boolean).join("; ")
+  const newFiles = [...writes].map(([name,value]) => ({name,bytes:new TextEncoder().encode(value)}))
+  const calibrateInputs = key === "CALIBRATE"
+    ? inputsOf(yield* text("item.md"), sharedInputsOf({ machine, skillsSha: yield* files.textSha() }))
+    : ""
+  const draftRecord = key === "DRAFT" ? recorded("DRAFT") : null
+  const draftSha = draftRecord !== null ? shaOf(yield* text(draftRecord.file)) : ""
+  const rankedRecord = key === "JUDGE" ? recorded("JUDGE") : null
+  const rankedSha = rankedRecord !== null ? shaOf(yield* text(rankedRecord.file)) : ""
+  const applyFields = <const End extends string>(base: ReturnType<typeof Workflow.outcome<End>>): StepOutcome<End, RefinementFields> => {
+    if (key === "CALIBRATE") return Workflow.withFields({
+      round: 1, inputs: calibrateInputs,
+      classified: null, draft: null, chosenCases: null, previousWhy: null, currentText: null, ranked: null, installed: null, progressSha,
+    })(base)
+    if (key === "CLASSIFY") return Workflow.withFields({ classified: recorded(key), progressSha })(base)
+    if (key === "DRAFT" && draftRecord !== null) return Workflow.withFields({ round: progress.filter(p => p.key === key).length, draft: { ...draftRecord, sha: draftSha }, progressSha })(base)
+    if (key === "CHOOSE") return Workflow.withFields({ chosenCases: recorded(key).cases, progressSha })(base)
+    if (key === "RETIRE") {
+      const goneCases = new Set(recorded(key).retired.map(c => c.case))
+      return Workflow.withFields({ chosenCases: recorded("CHOOSE").cases.filter(id => !goneCases.has(id)), progressSha })(base)
+    }
+    if (key === "JUDGE" && rankedRecord !== null) return Workflow.withFields({ ranked: { ...rankedRecord, sha: rankedSha }, progressSha })(base)
+    if (key === "INSTALL") return Workflow.withFields({ installed: { ...recorded(key), rule }, progressSha })(base)
+    return Workflow.withFields({ progressSha })(base)
   }
-  if (key === "CLASSIFY") fields = { classified: recorded(key) }
-  if (key === "DRAFT") {
-    const draft = recorded(key)
-    fields = { round: progress.filter(p => p.key === key).length, draft: {...draft, sha: shaOf(yield* text(draft.file))} }
-  }
-  if (key === "CHOOSE") fields = {chosenCases:recorded(key).cases}
-  if (key === "RETIRE") {
-    const gone = new Set(recorded(key).retired.map(c => c.case))
-    fields = {chosenCases:recorded("CHOOSE").cases.filter(id => !gone.has(id))}
-  }
-  if (key === "JUDGE") {
-    const ranked = recorded(key)
-    fields = {ranked:{...ranked, sha:shaOf(yield* text(ranked.file))}}
-  }
-  if (key === "INSTALL") fields = {installed:{...recorded(key), rule}}
   return {
-    next, gone:false, fields:{...fields, progressSha:shaOf(saved)}, note:[note(key), spend.line].filter(Boolean).join("; "),
-    files: [...writes].map(([name,value]) => ({name,bytes:new TextEncoder().encode(value)})),
+    next,
+    gone: false,
+    report: <const End extends string>(endState: End): StepOutcome<End, RefinementFields> => {
+      const withFields = applyFields(Workflow.outcome(endState))
+      const withFiles = newFiles.length > 0 ? Workflow.withFiles(newFiles)(withFields) : withFields
+      return noteText.length > 0 ? Workflow.withNote(noteText)(withFiles) : withFiles
+    },
   }
 })
 
-const description = (key: StepKey) => ({
-  title: titles[key], description: steps[key].description, ...activityDetails[key],
-})
+const description = (key: StepKey) => {
+  const detail = activityDetails[key]
+  return {
+    ...Workflow.ACTIVITY_DEFAULTS,
+    title: titles[key],
+    description: steps[key].description,
+    ...("question" in detail ? { maybeQuestion: Option.some(detail.question) } : {}),
+    ...("effects" in detail ? { effects: detail.effects } : {}),
+  }
+}
 const sharedServices = [SkillFiles, FileStore, RefinementMachine] as const
 const decisionServices = [Jev, ...sharedServices] as const
 
@@ -140,12 +165,13 @@ type Exit<S extends readonly [string, ...string[]]> = (next: StepKey | undefined
 
 /** Translate the activity chosen by runFeedback to the corresponding BPMN exit. */
 const binding = <const S extends readonly [string, ...string[]]>(key: StepKey, endStates: S, exit: Exit<S>) => ({
-  activity: description(key),
-  endStates, retries: RETRIES,
+  ...Workflow.STEP_DEFAULTS,
+  endStates,
+  maybeRetries: Option.some(RETRIES),
   run: function* (task: Task) {
     return yield* guarded(function* () {
-      const { next, gone, ...outcome } = yield* claim(key, task)
-      return { ...outcome, endState: exit(next, gone) }
+      const { next, gone, report } = yield* claim(key, task)
+      return report(exit(next, gone))
     })
   },
 })
@@ -153,14 +179,17 @@ const binding = <const S extends readonly [string, ...string[]]>(key: StepKey, e
 const decision = <K extends GroupStep<"checking">>(key: K, exit: Exit<typeof steps[K]["endStates"]>) => {
   const { modelGroup } = steps[key]
   const bound = binding<typeof steps[K]["endStates"]>(key, steps[key].endStates, exit)
-  return step.code({ ...bound, modelGroup, activity: { ...bound.activity, kind: "decision" }, access: { services: decisionServices } })
+  return step.decision({ ...bound, modelGroup, activity: description(key), access: { ...Workflow.NO_ACCESS, services: decisionServices } })
 }
 const agent = <K extends GroupStep<"drafting">>(key: K, exit: Exit<typeof steps[K]["endStates"]>) => {
   const { modelGroup } = steps[key]
   const classifier = needsClassifier(key)
   return step.agent({
-    ...binding<typeof steps[K]["endStates"]>(key, steps[key].endStates, exit), modelGroup,
+    ...binding<typeof steps[K]["endStates"]>(key, steps[key].endStates, exit),
+    maybeActivity: Option.some(description(key)),
+    modelGroup,
     access: {
+      ...Workflow.NO_ACCESS,
       services: [AgentRunner, ...(classifier ? decisionServices : sharedServices)],
       resources: classifier ? [modelGroups.checking.choices[0].resource] : [],
     },

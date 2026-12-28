@@ -3,8 +3,8 @@ import { makeFunctionReference } from "convex/server"
 import { AgentRunner as Agents, computeResourcesOf, FileStore as Files, Tasks, type Workflow } from "@jive-sh/workflow-platform"
 // The worker loop's own modules, not its index, whose file store needs `node:crypto`: this module is bundled into Convex
 // with the workflows, from the package's root.
-import { ConvexWorkflowPlatformClient, WorkflowPlatformClient } from "@jive-sh/workflow-platform/worker/platform-client.js"
-import { workOnce, type WorkerOptions } from "@jive-sh/workflow-platform/worker/worker.js"
+import { ConvexWorkflowPlatformClient, WORKER_FUNCTION_DEFAULTS, WorkflowPlatformClient } from "@jive-sh/workflow-platform/worker/platform-client.js"
+import { WORKER_DEFAULTS, workOnce, type WorkerOptions } from "@jive-sh/workflow-platform/worker/worker.js"
 import { Effect, Layer, Option } from "effect"
 import { type IMachineCache, JUDGE_BASELINES, RefinementMachine, type IRefinementMachine } from "./env"
 import { JevLive, type JevConfig } from "./jev/impl"
@@ -18,12 +18,13 @@ interface RunFiles {
 }
 
 const functions = {
+  ...WORKER_FUNCTION_DEFAULTS,
   take: makeFunctionReference<"mutation">("workers:take"),
   complete: makeFunctionReference<"mutation">("workers:complete"),
   fail: makeFunctionReference<"mutation">("workers:fail"),
   heartbeat: makeFunctionReference<"mutation">("workers:heartbeat"),
   findTasks: makeFunctionReference<"query">("workers:findTasks"),
-  budgets: makeFunctionReference<"query">("workers:budgets"),
+  maybeBudgets: Option.some(makeFunctionReference<"query">("workers:budgets")),
 }
 
 /**
@@ -46,39 +47,41 @@ export const managedWorkerServices = (input: {
   SkillSyncServiceFilesLive({ request: input.skillSync, cache: input.machine.cache }),
   Layer.effect(Agents.AgentRunner, Effect.gen(function* () {
     const writer = yield* Writer
-    const runner = (bound?: Parameters<NonNullable<Agents.IAgentRunner["forResource"]>>[0]): Agents.IAgentRunner => ({
+    const runner = (bound?: Agents.BoundInference): Agents.IAgentRunner => ({
+      maybeForResource: Option.none(),
       *run(call) {
-        if (call.files.length > 0 || (call.tools !== undefined && call.tools.kind !== "none")) {
+        if (call.files.length > 0 || call.tools.kind !== "none") {
           return yield* Effect.fail(new Agents.AgentRunFailed({ cause: "Skill refinement only supports agent calls without tools or attached files" }))
         }
         const selection = yield* Effect.serviceOption(SelectedWriter)
         const choice = Option.getOrUndefined(selection)?.choice
         if (bound && (!choice || bound.binding.connection !== "worker" || choice.resource !== bound.resource ||
-            choice.model !== bound.model || choice.model !== bound.binding.instance)) {
+            !Option.contains(bound.maybeModel, choice.model) || choice.model !== bound.binding.instance)) {
           return yield* Effect.fail(new Agents.AgentRunFailed({ cause: "The writer does not match this worker's model grant" }))
         }
         const selected = Option.getOrElse(selection, () => writer)
-        const written = yield* Effect.gen(() => selected.write({ system: call.instructions ?? "", prompt: call.prompt })).pipe(
+        const instructions = Option.getOrUndefined(call.maybeInstructions)
+        const written = yield* Effect.gen(() => selected.write({ system: instructions ?? "", prompt: call.prompt })).pipe(
           Effect.mapError((cause) => new Agents.AgentRunFailed({ cause })),
         )
         const transcript = yield* Effect.tryPromise({
           try: () => input.writeTranscript({
             name: "agent-" + crypto.randomUUID() + ".json",
-            bytes: new TextEncoder().encode(JSON.stringify({ instructions: call.instructions, prompt: call.prompt, reply: written.text })),
+            bytes: new TextEncoder().encode(JSON.stringify({ instructions, prompt: call.prompt, reply: written.text })),
           }),
           catch: (cause) => new Agents.AgentRunFailed({ cause }),
         })
         return {
           output: written.text,
           agent: choice?.model ?? written.spend.model,
-          ...(written.spend.usage === undefined ? {} : { usage: written.spend.usage }),
+          maybeUsage: Option.fromUndefinedOr(written.spend.usage),
           transcript,
           stoppedAtTurnLimit: false,
           spend: { fresh: written.spend.inputTokens, cacheWrite: written.spend.cacheWriteTokens, cacheRead: written.spend.cacheReadTokens, output: written.spend.outputTokens, requests: 1, costUsd: written.spend.costUsd },
         }
       },
     })
-    return { ...runner(), forResource: runner } satisfies Agents.IAgentRunner
+    return { ...runner(), maybeForResource: Option.some(runner) } satisfies Agents.IAgentRunner
   })).pipe(Layer.provide(WriterLive(input.writer))),
 )
 
@@ -95,7 +98,7 @@ export const longLivedSteps = (workflows: ReadonlyArray<Workflow.WorkflowDefinit
 export const managedWorkerTurn = (input: {
   readonly deployment: URL
   readonly worker: string
-  readonly modelOffers?: WorkerOptions["modelOffers"]
+  readonly modelOffers?: Option.Option.Value<WorkerOptions["maybeModelOffers"]>
   readonly token: () => Promise<string>
   readonly filesForRun: (run: string) => RunFiles
   readonly request?: typeof fetch
@@ -120,12 +123,12 @@ export const managedWorkerTurn = (input: {
   let installed = false
   class WorkerClient extends ConvexWorkflowPlatformClient {
     override heartbeatTarget() { return Option.none() }
-    override *take(args: Parameters<ConvexWorkflowPlatformClient["take"]>[0]) {
+    override *takeNext(args: Parameters<ConvexWorkflowPlatformClient["takeNext"]>[0]) {
       const packageVersions = Object.fromEntries(workflows.map(workflow => [workflow.name, Option.getOrThrow(workflow.package).version]))
-      const offer = {...args, packageVersions}
-      const taken = yield* super.take(offer)
-      if (taken !== null) files = input.filesForRun(taken.run)
-      return taken
+      const offer = { ...args, packageVersions }
+      const maybeTaken = yield* super.takeNext(offer)
+      if (Option.isSome(maybeTaken)) files = input.filesForRun(maybeTaken.value.run)
+      return maybeTaken
     }
     override *complete(args: Parameters<ConvexWorkflowPlatformClient["complete"]>[0]) {
       yield* super.complete(args)
@@ -137,9 +140,13 @@ export const managedWorkerTurn = (input: {
     return files
   }
   const result = yield* Effect.gen(() => workOnce({
-    worker: input.worker, workflows, steps: longLivedSteps(workflows), leaseMs: 120_000,
+    ...WORKER_DEFAULTS,
+    worker: input.worker,
+    workflows,
+    maybeSteps: Option.some(longLivedSteps(workflows)),
+    leaseMs: 120_000,
     // With no accounts to offer the worker can still take timer turns.
-    modelOffers: input.modelOffers ?? function* () { return [] },
+    maybeModelOffers: Option.some(input.modelOffers ?? function* () { return [] }),
   })).pipe(
     Effect.provideService(WorkflowPlatformClient, new WorkerClient(client, functions)),
     // The platform replaces this with its run-bound Tasks service after claiming a step.

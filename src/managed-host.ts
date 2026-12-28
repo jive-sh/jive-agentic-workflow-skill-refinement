@@ -1,4 +1,4 @@
-import { OutsideServiceUnavailable } from "@jive-sh/workflow-platform"
+import { AgentRunner as Agents, OutsideServiceUnavailable } from "@jive-sh/workflow-platform"
 import { Effect, Option, Schema } from "effect"
 import { RefinementMachine, outsideFailureOf, type IRefinementMachine } from "./env"
 import { CasesError, EvalCase, replayable } from "./evals/cases"
@@ -14,16 +14,17 @@ const unavailable = (reason: string) => new OutsideServiceUnavailable({
 })
 
 /** Resolve the claim before reading skill data. The daemon owns account identity and live availability. */
-export const writersForClaim = ({ machine, key, choice }: {
+export const writersForClaim = ({ machine, key, maybeChoice }: {
   machine: IRefinementMachine
   key: StepKey
-  choice: Task["modelChoice"]
+  maybeChoice: Task["maybeModelChoice"]
 }) => Effect.gen(function* () {
   const { bindings } = machine
-  if (!choice) {
+  if (Option.isNone(maybeChoice)) {
     if (!bindings) return machine.writers
     return yield* Effect.fail(unavailable("The claim has no model selection"))
   }
+  const choice = maybeChoice.value
   const group = modelGroups[steps[key].modelGroup]
   if (!choice.connector.trim() || !group.choices.some(c => c.resource === choice.resource && c.model === choice.model)) {
     return yield* Effect.fail(unavailable("The selected model is outside the step's group"))
@@ -56,7 +57,7 @@ export const writersForClaim = ({ machine, key, choice }: {
 export const managedHost = (task: Task, key: StepKey, checkpoint?: import("./refinement/change").InstallCheckpoint) => Effect.gen(function* () {
   const files = yield* SkillFiles
   const machine = yield* RefinementMachine
-  const writers = yield* writersForClaim({ machine, key, choice: task.modelChoice })
+  const writers = yield* writersForClaim({ machine, key, maybeChoice: task.maybeModelChoice })
   const store = yield* FileStore
   const runner = yield* Effect.serviceOption(AgentRunner)
   const spend = new JevSpend()
@@ -72,7 +73,7 @@ export const managedHost = (task: Task, key: StepKey, checkpoint?: import("./ref
     *write({system, prompt}) {
       if (Option.isNone(runner)) return yield* Effect.fail(new WriterError({reason: "This activity was not granted a writer"}))
       const call = yield* Effect.mapError(Effect.gen(() => runner.value.run({
-        instructions: system, prompt, files: [], tools: {kind:"none"},
+        ...Agents.RUN_DEFAULTS, maybeInstructions: Option.some(system), prompt, files: [],
       })), e => outsideFailureOf(e) ?? new WriterError({ reason: e.message }))
       return { text: call.output, spend: {
         model: call.agent, inputTokens: call.spend.fresh, cacheReadTokens: call.spend.cacheRead,
@@ -117,12 +118,12 @@ export const managedHost = (task: Task, key: StepKey, checkpoint?: import("./ref
     writeWithSpend: (selected, _, request) => {
       const call = Effect.gen(() => writer.write(request))
       const metered = (backend: IWriter) => Effect.provideService(call, SelectedWriter, {
-        ...(task.modelChoice === undefined ? {} : { choice: task.modelChoice }),
+        ...(Option.isSome(task.maybeModelChoice) ? { choice: task.maybeModelChoice.value } : {}),
         write: input => backend.write(input),
       })
       if (selected !== writer) return metered(selected)
       // Draft calls the default writer directly. Comparisons and action grading already select a whole batch.
-      if (task.modelChoice && writers) return writers.run(metered)
+      if (Option.isSome(task.maybeModelChoice) && writers) return writers.run(metered)
       return call
     },
     unavailable: (service, reason) => new OutsideServiceUnavailable({service, reason, retryAt: Option.none()}),

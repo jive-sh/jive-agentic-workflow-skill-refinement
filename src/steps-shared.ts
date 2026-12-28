@@ -1,12 +1,12 @@
 import { AgentRunner } from "./platform"
-import { OutsideServiceUnavailable, type StepInput, Workflow } from "@jive-sh/workflow-platform"
-import { Effect, Result } from "effect"
+import { AgentRunner as Agents, OutsideServiceUnavailable, type StepInput, Workflow } from "@jive-sh/workflow-platform"
+import { Effect, Option, Result } from "effect"
 import { outsideFailureOf } from "./env"
 import { skillRefinement } from "./skill-refinement"
 import type { RefinementFields } from "./task"
 
 /** The steps' builder: it types each step's run by the services its `access` lists. */
-export const step = Workflow.stepsOf(skillRefinement.task, skillRefinement.modelGroups)
+export const step = Workflow.stepsWithModelsOf(skillRefinement.task, skillRefinement.modelGroups)
 
 /** How a run that keeps failing for a reason of its own is tried again before it parks at `failed`. */
 export const RETRIES = { limit: 2, delayMs: 60_000, giveUp: "failed" as const }
@@ -45,11 +45,11 @@ export class JevSpend {
   }
 }
 
-export type Task = Pick<StepInput<RefinementFields>, "fields" | "files" | "notes" | "modelChoice">
+export type Task = Pick<StepInput<RefinementFields>, "fields" | "files" | "notes" | "maybeModelChoice">
 
 /** One generative call, with no tools: the organization's agent runner, whose spend the worker records. */
 export const write = function* (input: { readonly instructions: string; readonly prompt: string }) {
   const runner = yield* AgentRunner
-  const result = yield* runner.run({ instructions: input.instructions, prompt: input.prompt, files: [], tools: { kind: "none" } })
+  const result = yield* runner.run({ ...Agents.RUN_DEFAULTS, maybeInstructions: Option.some(input.instructions), prompt: input.prompt, files: [] })
   return result.output
 }

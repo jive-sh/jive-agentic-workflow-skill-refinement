@@ -9,10 +9,13 @@ import { refinement, calibrate, classify, draft, choose, retire, ab, judge, inst
 import { skillRefinement as compiled } from "./generated/skillRefinement";
 
 test("every step gives up at failed after its own failures, and has no end of its own for an outside service's", () => {
-  for (const s of [calibrate, classify, draft, choose, retire, ab, judge, install]) {
+  const all: ReadonlyArray<{ readonly endStates: ReadonlyArray<string>; readonly maybeRetries: Option.Option<{ readonly giveUp: string }> }> = [
+    calibrate, classify, draft, choose, retire, ab, judge, install,
+  ];
+  for (const s of all) {
     expect(s.endStates).not.toContain("waitingOnService");
     expect(s.endStates).toContain("failed");
-    expect(s.retries?.giveUp).toBe("failed");
+    expect(Option.getOrUndefined(s.maybeRetries)?.giveUp).toBe("failed");
   }
 });
 
@@ -112,7 +115,7 @@ test("the local steps and the compiled workflow share every model assignment, ou
       expect(edges.find(edge => edge.id === line.id)?.guard).toBe(line.guard ?? outcome)
     }
   }
-  expect(compiled.runnableSteps["requeueDue"]?.modelGroup).toBeUndefined()
+  expect(compiled.runnableSteps["requeueDue"]?.maybeModelGroup).toEqual(Option.none())
   expect(graph.lines.filter(line => "event" in line.from).map(line => [line.id, line.guard])).toEqual([
     ["event.task>step.calibrate", "New feedback"],
     ["event.request>step.calibrate", "Retry feedback"],

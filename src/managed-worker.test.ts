@@ -1,9 +1,9 @@
 import { SelectedWriter } from "./writer/impl"
 import { expect, test } from "bun:test"
-import { Effect, Schema } from "effect"
+import { Effect, Option, Schema } from "effect"
 import manifest from "../package.json"
 import { modelGroups, resources } from "./refinement"
-import { TaskSchema, Workflow } from "@jive-sh/workflow-platform"
+import { AgentRunner as Agents, TaskSchema, Workflow } from "@jive-sh/workflow-platform"
 import { folderCache, longLivedSteps, managedWorkerServices, managedWorkerTurn } from "./managed-worker"
 import { workflows } from "./generated/workflows"
 import { RefinementMachine } from "./env"
@@ -32,9 +32,9 @@ test.each([
     writeTranscript: async ({ name }) => ({ name, ref: "transcript" }),
   })
   const result = await Effect.runPromise(Effect.gen(function* () {
-    return yield* (yield* AgentRunner).run({ prompt: "question", files: [] })
+    return yield* (yield* AgentRunner).run({ ...Agents.RUN_DEFAULTS, prompt: "question", files: [] })
   }).pipe(Effect.provide(services)))
-  expect(result.usage).toEqual(usage)
+  expect(result.maybeUsage).toEqual(Option.fromUndefinedOr(usage))
   expect(result.spend.costUsd).toBe(0.03)
 })
 
@@ -79,7 +79,7 @@ test.each([
     Effect.provideService(RefinementMachine, {} as never),
     Effect.provideService(Jev, {} as never),
     Effect.provideService(AgentRunner, {
-      forResource() { throw new Error("An unoffered connector must never be bound") },
+      maybeForResource: Option.some(() => { throw new Error("An unoffered connector must never be bound") }),
       *run() { throw new Error("An unoffered connector must never run") },
     }),
     Effect.provideService(SkillFiles, {} as never),
@@ -91,17 +91,18 @@ test.each([
 test("a long-lived machine takes every step of these workflows but those on a compute resource", () => {
   const task = TaskSchema.make({ fields: Schema.Struct({ n: Schema.Finite }) })
   const split = Workflow.make({
+    ...Workflow.WORKFLOW_DEFAULTS,
     name: "split", task, endStates: ["done"], budgets: { agents: 1, cpu: 1 },
     modelGroups, resources: { ...resources, machines: { provider: "compute", type: "worker" } },
-    events: { arrive: { kind: "task" } },
+    events: { arrive: { ...Workflow.EVENT_DEFAULTS, kind: "task" } },
     steps: (step) => ({
-      onMachine: step.code({ endStates: ["ok"], access: { resources: ["machines"] }, run: function* () { return { endState: "ok" as const } } }),
-      here: step.agent({ modelGroup: "drafting", endStates: ["ok"], run: function* () { return { endState: "ok" as const } } }),
+      onMachine: step.code({ ...Workflow.STEP_DEFAULTS, endStates: ["ok"], access: { ...Workflow.NO_ACCESS, resources: ["machines"] }, run: function* () { return Workflow.outcome("ok") } }),
+      here: step.agent({ ...Workflow.STEP_DEFAULTS, modelGroup: "drafting", endStates: ["ok"], run: function* () { return Workflow.outcome("ok") } }),
     }),
     lines: [
-      { from: { event: "arrive" }, to: { step: "onMachine" } },
-      { from: { step: "onMachine", endState: "ok" }, to: { step: "here" } },
-      { from: { step: "here", endState: "ok" }, to: { end: "done" } },
+      { ...Workflow.LINE_DEFAULTS, from: { event: "arrive" }, to: { step: "onMachine" } },
+      { ...Workflow.LINE_DEFAULTS, from: { step: "onMachine", endState: "ok" }, to: { step: "here" } },
+      { ...Workflow.LINE_DEFAULTS, from: { step: "here", endState: "ok" }, to: { end: "done" } },
     ],
   })
   expect(longLivedSteps([split])).toEqual([{ workflow: "split", step: "here" }])
@@ -125,7 +126,7 @@ test("a selected writer stays on the metered agent path for the whole comparison
     },
   })
   const result = await Effect.runPromise(Effect.gen(function* () {
-    return yield* (yield* AgentRunner).run({ prompt: "compare", files: [] })
+    return yield* (yield* AgentRunner).run({ ...Agents.RUN_DEFAULTS, prompt: "compare", files: [] })
   }).pipe(Effect.provide(services), Effect.provideService(SelectedWriter, {
     *write() { return {text:"selected",spend:{model:"fixture",inputTokens:7,cacheReadTokens:0,cacheWriteTokens:0,outputTokens:3,costUsd:0.04}} },
   })))

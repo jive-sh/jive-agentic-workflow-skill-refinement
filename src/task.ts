@@ -32,7 +32,7 @@ const emptyUntilSet = <S extends Schema.Top>(schema: S) => Schema.NullOr(schema)
  * One feedback item's task. The item's text, the drafts, the replies and the verdicts are files (the task carries
  * references), so Convex holds only what the steps decide on. `item.md` is the item's text, exactly as it was handed over.
  */
-export const refinementTask = TaskSchema.make({
+export const refinementTask = TaskSchema.makeWithFiles({
   fields: Schema.Struct({
     /** The item's id: `<arrived>-<slug>`, as skill-sync's intake names it. */
     item: Schema.String,

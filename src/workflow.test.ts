@@ -2,7 +2,7 @@ import { fakeSkillSyncService } from "./testing/fake-skill-sync-service"
 import { SkillSyncServiceFilesLive } from "./skills/skill-sync-service"
 /** One feedback item through the whole workflow, on fakes of the services its steps declare. */
 import { afterAll, expect, test } from "bun:test"
-import { activityOfGraph, firstAvailableModel, OutsideServiceUnavailable, type SelectedModel } from "@jive-sh/workflow-platform"
+import { activityOfGraph, MODEL_BINDING_DEFAULTS, OutsideServiceUnavailable, selectModel, type SelectedModel } from "@jive-sh/workflow-platform"
 import { skillRefinement } from "./generated/skillRefinement"
 import { Effect, Option, Schema } from "effect"
 import { shaOf } from "./skills/skill-text"
@@ -309,11 +309,12 @@ test("another item taking the next case number never overwrites it or strands th
 })
 
 const fallbackWorker = async () => {
-  const selected = firstAvailableModel({
+  const maybeSelected = selectModel({
     group: modelGroups.drafting,
-    resolve: ({ resource }) => ({ icon: "", connector: "Backup", available: resource === "writer4" }),
+    resolve: ({ resource }) => Option.some({ ...MODEL_BINDING_DEFAULTS, icon: "", connector: "Backup", available: resource === "writer4" }),
   })
-  if (!selected) throw new Error("Expected the last eligible writer")
+  if (Option.isNone(maybeSelected)) throw new Error("Expected the last eligible writer")
+  const selected = maybeSelected.value
   expect(selected.index).toBe(3)
   const choice = { resource: selected.resource, model: selected.model, connector: selected.connector }
   const checking = { ...modelGroups.checking.choices[0], connector: "Classifier" }
@@ -357,12 +358,12 @@ const fallbackWorker = async () => {
   const worker = {
     machine: { bindings },
     write: () => { throw new Error("Unexpected unbound writer") },
-    agentRunner: runner.forResource!({
-      resource: choice.resource, model: choice.model,
+    agentRunner: Option.getOrThrow(runner.maybeForResource)({
+      resource: choice.resource, maybeModel: Option.some(choice.model),
       binding: { provider: "agentic", type: "generative-inference", connection: "worker", instance: choice.model },
       resources: { *call() { throw new Error("Device offers do not authorize remote calls") } },
     }),
-    modelChoice: (id: string) => skillRefinement.runnableSteps[id]?.modelGroup === "checking" ? checking : choice,
+    modelChoice: (id: string) => Option.contains(Option.flatten(Option.map(Option.fromUndefinedOr(skillRefinement.runnableSteps[id]), step => step.maybeModelGroup)), "checking") ? checking : choice,
   }
   return { worker, runner, choice, requested, selections, calls, transcripts }
 }

@@ -152,13 +152,14 @@ export const runItem = async (input: {
     Layer.succeed(RefinementMachine, machine),
     Layer.succeed(Jev, input.jev ?? fakeJev()),
     Layer.succeed(AgentRunner, input.agentRunner ?? {
-      *run(call: { readonly instructions?: string; readonly prompt: string }) {
-        const output = input.write({ instructions: call.instructions ?? "", prompt: call.prompt })
+      maybeForResource: Option.none(),
+      *run(call: Agents.AgentRunInput) {
+        const output = input.write({ instructions: Option.getOrElse(call.maybeInstructions, () => ""), prompt: call.prompt })
         if (output === "LIMITED") {
           const limited = new OutsideServiceUnavailable({ service: "claude", reason: "You've hit your weekly limit · resets Dec 2, 6am (UTC)", retryAt: Option.some(Date.parse("2026-12-02T06:00:00Z")) })
           return yield* Effect.fail({ _tag: "AgentRunFailed", cause: limited } as never)
         }
-        return { output, agent: "claude", transcript: { name: "t", ref: "t" }, stoppedAtTurnLimit: false, spend: { fresh: 3, cacheWrite: 0, cacheRead: 10, output: 5, requests: 1, costUsd: 0.01 } }
+        return { output, agent: "claude", maybeUsage: Option.none(), transcript: { name: "t", ref: "t" }, stoppedAtTurnLimit: false, spend: { fresh: 3, cacheWrite: 0, cacheRead: 10, output: 5, requests: 1, costUsd: 0.01 } }
       },
     } as never),
     Layer.succeed(FileStore, {
@@ -183,15 +184,15 @@ export const runItem = async (input: {
     input.before?.(at, store, files)
     const step = (skillRefinement.runnableSteps as Record<string, { readonly run: (task: any) => Generator<any, any, any> }>)[at]!
     const exit = await Effect.runPromiseExit(Effect.provide(
-      Effect.gen(() => step.run({ taskId: "t1", modelChoice: input.modelChoice?.(at), fields, files: [...files], notes: notes.map((note) => ({ note })), lastFingerprint: Option.none() })),
+      Effect.gen(() => step.run({ taskId: "t1", maybeModelChoice: Option.fromUndefinedOr(input.modelChoice?.(at)), fields, files: [...files], notes: notes.map((note) => ({ note })), lastFingerprint: Option.none(), resources: {} })),
       services,
-    ) as Effect.Effect<{ readonly endState: string; readonly fields?: Partial<RefinementFields>; readonly files?: ReadonlyArray<{ readonly name: string; readonly bytes: Uint8Array }>; readonly note?: string }, unknown>)
+    ) as Effect.Effect<{ readonly endState: string; readonly maybeFields: Option.Option<Partial<RefinementFields>>; readonly files: ReadonlyArray<{ readonly name: string; readonly bytes: Uint8Array }>; readonly maybeNote: Option.Option<string> }, unknown>)
     // A failed run stops here with what it failed with, as the worker reports it to the platform.
     if (Exit.isFailure(exit)) return { at, end: null, outcome: null, failure: Option.getOrUndefined(Cause.findErrorOption(exit.cause)), fields, files, trace, notes, store }
     const outcome = exit.value
-    fields = { ...fields, ...outcome.fields }
-    for (const file of outcome.files ?? []) put(file.name, new TextDecoder().decode(file.bytes))
-    if (outcome.note !== undefined) notes.push(outcome.note)
+    if (Option.isSome(outcome.maybeFields)) fields = { ...fields, ...outcome.maybeFields.value }
+    for (const file of outcome.files) put(file.name, new TextDecoder().decode(file.bytes))
+    if (Option.isSome(outcome.maybeNote)) notes.push(outcome.maybeNote.value)
     const done = (end: string | null) => ({ at, end, outcome: outcome.endState, failure: undefined, fields, files, trace, notes, store })
     if (input.until === at) return done(null)
     const line = skillRefinement.graph.lines.find((l) => "step" in l.from && l.from.step === at && l.from.endState === outcome.endState)

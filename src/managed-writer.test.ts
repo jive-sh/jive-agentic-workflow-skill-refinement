@@ -102,13 +102,13 @@ test("same-model connectors cannot substitute for one another, and changed model
     },
   }
   const wrongConnector = await Effect.runPromise(Effect.result(writersForClaim({
-    machine, key: "DRAFT", choice: { ...choice, connector: "First" },
+    machine, key: "DRAFT", maybeChoice: Option.some({ ...choice, connector: "First" }),
   })))
   const wrongClassifier = await Effect.runPromise(Effect.result(writersForClaim({
-    machine, key: "INSTALL", choice: { ...classifier, connector: "Other" },
+    machine, key: "INSTALL", maybeChoice: Option.some({ ...classifier, connector: "Other" }),
   })))
   const wrongModel = await Effect.runPromise(Effect.result(Effect.gen(function* () {
-    const selected = yield* writersForClaim({ machine, key: "AB", choice })
+    const selected = yield* writersForClaim({ machine, key: "AB", maybeChoice: Option.some(choice) })
     return yield* selected!.run(() => Effect.die("The wrong backend cannot start a comparison"))
   })))
   for (const result of [wrongConnector, wrongClassifier, wrongModel]) {

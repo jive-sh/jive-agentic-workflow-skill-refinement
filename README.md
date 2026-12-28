@@ -63,7 +63,8 @@ destination paths, edit size and authorization to remove rules. The skill-sync s
 against the file version the worker read. A concurrent edit cannot be overwritten by a stale retry. The task
 keeps the installation record in its fields and in `installed.json`.
 
-The daemon and organization must use the same published package version. Keep existing queues and active runs
+The daemon and organization must use the same published package version, built for `@jive-sh/workflow-platform` `^5.6.0`
+with `jive-abstract-agentic-workflow` `0.12.0`. Keep existing queues and active runs
 intact during migration. The package's CI compiles the diagram before type checking and running the tests.
 The tests compare local and managed routes, exercise model selection and retries, and install only into
 temporary fixtures or a fake skill-sync service.
