@@ -1,7 +1,11 @@
 /**
  * What a task stores is the same to the byte. An organization finishes tasks an earlier version started, and a machine reads
  * the cache and the synced skills an earlier version wrote, so test/stored-tasks.json holds what 0.9.2 stored after each step
- * of eight items. Each step here starts from the text 0.9.2 stored before it, and must store what 0.9.2 did.
+ * of eight items. Each step here starts from the text 0.9.2 stored before it, and must store what 0.9.2 did. Since 0.12.0
+ * the skills are a repository's, so the records hold the commits sent and the tree kept in place of the service's writes
+ * and index, and Install's line (`syncListLine`, its note, and the progress hash covering it) names the commit. Install
+ * also writes the item's history entry as a file of its own in place of appending to `history.md`, so the installed
+ * record names that file and the skills hold it.
  */
 import { afterAll, afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
 import { Array, Effect, Option, Record, Schema } from "effect";

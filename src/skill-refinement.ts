@@ -15,8 +15,8 @@ export const retraction = {
     // Choose examples records the section Jev placed a case in, in the case's own file; any item's run would record the same.
     choose: "the sections it recorded on A/B cases that had none stay, since they hold for every item",
     retire: "the A/B cases it retired stay retired",
-    // Install writes file by file, so a run that stopped part way can leave some of them written.
-    install: "the skill files it wrote before it stopped stay as written",
+    // Install commits the change whole, then retires each case it merges in a commit of its own: a run that stopped can leave either.
+    install: "the commits it made before it stopped stay: the change, whole, and each merged case it retired",
   },
 } as const;
 

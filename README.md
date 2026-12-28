@@ -28,7 +28,8 @@ one leaves in place. The answer to a retraction names every such step that alrea
 - Skill refinement › Choose examples records the section Jev placed a case in, in that case's own file. The section
   holds for every item, so it stays.
 - Skill refinement › Retire cases moves the cases the item contradicts to the retired cases. They stay retired.
-- Skill refinement › Install may stop part way. The files it wrote before stopping stay as written.
+- Skill refinement › Install commits the change in one commit, whole or not at all, then retires each case the change
+  merges in a commit of its own. What it committed before it stopped stays.
 
 Each step declares a nonempty `endStates` tuple. An outcome ID identifies the queue leaving the step. In BPMN,
 the sequence flow's `name` selects that ID at a gateway and `jive:guard` supplies its display label. The start
@@ -68,11 +69,6 @@ and how the run ended: the end state the worker reported, or the reason it repor
 report reached the organization. The reason keeps no address, and neither the deployment's host nor any token the
 daemon handed the turn. `maybeInstalledTask` names the task whose item the turn installed.
 
-The steps read the skills and A/B cases from the skill-sync service. The managed worker keeps the service's file
-index, with its cursor, and each file's content under its hash in the daemon's `cacheRoot`. A later read, in the same
-turn or the next, asks only for index changes after that cursor and downloads only content it doesn't hold. A kept
-copy that no longer matches its hash is downloaded again. Deleting the folder only makes the next read start over.
-
 Every comparison uses one writer for the current text and all candidates. The worker records transcripts and
 reported spend through `AgentRunner`. A writer can supply measured subscription usage (`maybeUsage`) independently of
 token cost.
@@ -82,16 +78,83 @@ claim can select another eligible writer. An item's own failures count toward th
 writer's failure is recorded on the task with the reason the machine gives, which must name no account and no folder.
 The shared input fingerprint excludes machine-specific writer order so moving between workers cannot trigger a retry.
 
+## The skills repository
+
+The synced skills are the top-level folders of one git repository that hold a `SKILL.md`. The workflow declares that
+repository as its `skills` resource ([models.ts](src/refinement/models.ts)):
+
+```ts
+skills: { provider: "git-host", type: "repository", permissions: ["read", "write-source"] }
+```
+
+The organization that runs the workflow binds `skills` to one repository on one of its own git host connections, and
+grants `read` on it and `write-source` pinned to the repository's immutable id. No feedback item names a repository.
+Every step lists `skills` and the platform's `Resources` service in its access, and reaches the repository through
+[`jive-resource-provider-git-host`](https://github.com/jive-sh/jive-resource-provider-git-host)'s typed client. The
+organization's `workers:resourceCall` passes each call to the connector as the step's run, so no step holds a
+credential. The workflow never calls the Skill Sync service.
+
+A step run reads one commit:
+
+1. `repositories.defaultBranchHead` gives the default branch and its head commit.
+2. `repositories.archiveLink` gives a short-lived address of the tree at that commit, and the run downloads it once.
+   The managed worker keeps that tree in the daemon's `cacheRoot` under its commit, so a later run at the same head
+   downloads nothing. A kept tree that can't be read, or is another commit's, is downloaded again. The address lets
+   anyone download the tree until it expires, so no log, failure or task note names it.
+3. Every file the run reads comes from that tree.
+
+A write is one `repositories.commitSource`, after one `repositories.get` a run for the repository's immutable ids,
+which the commit's grant is pinned to. A run's writes go one at a time, each on the commit the one before it made, so a
+run's own writes never conflict with each other: Skill refinement › Choose examples places up to 8 cases at once, and a
+step that places N cases makes N commits and N + 2 resource calls, or N + 3 when its tree has to be downloaded.
+
+- Skill refinement › Choose examples commits each case's section, and Skill refinement › Retire cases each retirement
+  (the archive and the deletion together). When anyone else committed since the read, the host answers `conflict`:
+  the run reads the head again, and the write is sent on it while the files it writes hold there what the run read.
+  So a commit to other files stays under it, and a change to one of its own files is never replaced: the step fails
+  with that case's name. A branch that moves before each of 3 tries is an outside failure, and nothing is written.
+- Skill refinement › Install commits the whole change on the commit the run read. On `conflict` nothing is written,
+  and Install reads the head again and rebuilds the change on it, up to three times.
+
+A call that fails reaches a step as the platform's `ResourceCallFailed`, whether the organization refused it or
+couldn't be reached, so a step takes either as an outside failure and tries again later. The failure's reason carries
+what failed in the failing side's own words.
+
+A commit's call carries at most `MAX_FIELDS_BYTES` (200,000) bytes of arguments, as JSON in UTF-8: the organization's
+cap on a resource call ([`workers:resourceCall`](https://github.com/jive-sh/workflow-platform/blob/89711b5c5c5720710882b16f0aa4a721d623f999/src/worker-access/functions.ts#L226)),
+read from `@jive-sh/workflow-platform`. The workflow measures each commit's arguments before sending them, since the
+organization answers an over-cap call by throwing, which a step can't tell from an organization it can't reach. A change over the cap is refused whole, with
+its size in the reason, and never split into several commits. The connector keeps its own limits on a commit (the
+GitHub connector's: 32 changes and 1,000,000 base64 characters) and refuses a commit over them with its reason, which
+fails the item.
+
+Install writes the item's history entry as a file of its own, `<primary skill>/history/<feedback item>.md`, and never
+reads or writes a skill's `history.md`, which stays as the history up to now. A skill's history is therefore its
+`history.md` and every file under its `history/`. A skill a change deletes has its history carried, in the same commit,
+to `<primary skill>/history/<deleted skill>/`: its `history.md` and each file of its `history/` by the same name.
+
+`autonomous-skill-refinement/typesafe-api-key` is a credential that lives beside the skills on a machine and is never
+part of the repository. No read answers it, even from a repository that holds it, no kept tree holds it, and a change
+that writes or deletes it is refused.
+
 ## Installation and verification
 
 Skill refinement › Install verifies the draft and judgment hashes and recomputes the winner. The step checks
-destination paths, edit size and authorization to remove rules. The skill-sync service accepts each write only
-against the file version the worker read. A concurrent edit cannot be overwritten by a stale retry. The task
-keeps the installation record in its fields and in `installed.json`.
+destination paths, edit size and authorization to remove rules. The commit lands only on the commit the worker read,
+and every skill it edits or deletes must still hold the text the change was built on. A concurrent edit cannot be
+overwritten by a stale retry. A retry after a lost answer finds the change committed and commits nothing again. Each
+skill it wrote is then read again at the head, and the installed record's `syncListLine` names the commit that holds
+it, as `<skill>: <files> files, holding the installed text at commit <commit>`. The task keeps the installation
+record in its fields and in `installed.json`.
 
 The package runs on `@jive-sh/workflow-platform` 5 from 0.10.0 (0.9.2 and earlier on 4), built for `^5.6.0` with
 `jive-abstract-agentic-workflow` `0.12.0`. The daemon and organization must use the same published package version,
-each on platform 5: a 5.x worker refuses a step built with 4.x. Keep existing queues and active runs intact during
-migration. The package's CI compiles the diagram before the audit: the type check, the tests, the
-shared lint, which bans `null` and `undefined`, and the format check. The tests compare local and managed routes, exercise model selection and retries, retract items through the
-platform's own worker access and component, and install only into temporary fixtures or a fake skill-sync service.
+each on platform 5: a 5.x worker refuses a step built with 4.x. From 0.12.0 every step needs the organization's
+`skills` binding and its `workers:resourceCall`; a step of 0.12.0 can't be taken before the organization binds
+`skills`. Keep existing queues and active runs intact during migration. The package's CI compiles the diagram before
+the audit: the type check, the tests, the shared lint, which bans `null` and `undefined`, and the format check. The
+tests compare local and managed routes, exercise model selection and retries, retract items through the platform's
+own worker access and component, and install only into temporary fixtures behind a fake of the git-host provider's
+functions, which keeps their rules: a conflict when the head moved, a refused deletion of a path the head lacks, and
+the connector's refusal of a commit over its limits. The fake answers each call only after the scheduler has run
+whatever else was waiting, as a host over a network does, so a step's calls in flight interleave.

@@ -8,8 +8,8 @@ import type { MachineSubscription, MachineWriter } from "./writer/interface";
 import { OutsideServiceUnavailable } from "@jive-sh/workflow-platform";
 
 /**
- * A machine's own cache of what a step worked out once (the judge's calibration, each A/B case's section) and of what it last
- * read from skill-sync's service, never synced.
+ * A machine's own cache of what a step worked out once (the judge's calibration, each A/B case's section) and of the skills
+ * repository's tree at the commit it last read, never synced.
  */
 export interface IMachineCache {
   /** The text kept under `key` (a path of plain words, such as `judge-calibration/<hash>.json`), if any. */

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { deepStrictEqual } from "node:assert/strict";
-import { activityOfGraph, problemsOf } from "@jive-sh/workflow-platform";
+import { activityOfGraph, problemsOf, Resources } from "@jive-sh/workflow-platform";
 import { Array, Option, Record, Schema } from "effect";
 import manifest from "../package.json";
 import { Jev } from "./jev/interface";
@@ -54,9 +54,16 @@ test("the workflow starts with no agents, so a deploy runs nothing until an owne
   expect(skillRefinement.budgets.agents).toBe(0);
 });
 
+test("the workflow declares the skills repository it reads and commits to, and the organization binds which one it is", () => {
+  expect(resources).toMatchObject({ skills: { provider: "git-host", type: "repository", permissions: ["read", "write-source"] } });
+  // No step reads the skills any other way: the Skill Sync service is no service of any step.
+  for (const step of graph.steps) expect(Option.getOrThrow(Option.fromUndefinedOr(step.access)).services).not.toContain("SkillFiles");
+});
+
 test("Requeue due reads and writes only the refinement workflow's tasks", () => {
   expect(requeueDue.access.tasks).toEqual({ read: ["skillRefinement"], write: ["skillRefinement"] });
   expect(requeueDue.access.services.length).toBe(4);
+  expect(requeueDue.access.resources).toEqual(["skills"]);
   expect(refinementTask.files).toContain("item.md");
 });
 
@@ -134,8 +141,11 @@ test("the local steps and the compiled workflow share every model assignment, ou
     expect(step.endStates).toEqual([...local.endStates]);
     const offered: string[] = refinement.modelGroups[local.modelGroup].choices.map((choice) => choice.resource);
     if (["calibrate", "draft", "judge"].includes(id)) offered.push("jev");
+    // Every step reads the skills or A/B cases, so each lists the skills repository after its models.
+    offered.push("skills");
     const access = Option.getOrThrow(Option.fromUndefinedOr(step.access));
     expect(Option.fromUndefinedOr(access.resources)).toEqual(Option.some(offered));
+    expect(access.services).toContain(Resources.Resources.key);
     expect(access.services.includes(Jev.key)).toBe(offered.includes("jev"));
     expect(access.services.includes(AgentRunner.key)).toBe(local.modelGroup === "drafting");
     for (const outcome of local.endStates) {

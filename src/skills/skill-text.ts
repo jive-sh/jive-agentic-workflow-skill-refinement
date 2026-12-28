@@ -1,19 +1,12 @@
 /**
  * THE SYNCED SKILLS AS THIS WORKFLOW READS AND CHANGES THEM: each skill's text and its sections, its example names, and
- * the one write that installs a change. skill-sync copies whatever is installed here to every machine; this module only
- * reads skill-sync's synced list (`SyncedSkills`), before an install and after it.
+ * the one write that installs a change. The skills repository holds them (`repository-skill-files.ts`), and every
+ * machine's skill-sync daemon pulls whatever is committed there.
  */
 import type { OutsideServiceUnavailable } from "@jive-sh/workflow-platform";
 import { Array, Context, Data, type Effect, Option, pipe, Result } from "effect";
 import type { CaseSection, Retirement } from "../evals/cases";
 
-/** A synced skill as skill-sync's server lists it. */
-export interface ListedSkill {
-  readonly name: string;
-  readonly files: number;
-  /** Its last edit, at `at` (unix ms) on the machine `by`; none for a skill with no files yet. */
-  readonly maybeEdit: Option.Option<{ readonly at: number; readonly by: string }>;
-}
 export const isSkillName = (name: string): boolean => name.length <= 64 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name);
 
 /** One `##` or `###` section of a skill, by the label a classifier chooses it by. */
@@ -397,39 +390,31 @@ export interface RefinementFiles {
   /** One example file's text. */
   readonly exampleText: (input: { readonly skill: string; readonly name: string }) => Effect.fn.Return<string, SkillFilesFailure>;
   /**
-   * Installs a change to the synced skills: each edited skill's new text and each new skill, then the change's history
-   * entry in the primary skill (the one its feedback is about, or the one a consolidation restructures), and its example
-   * file and A/B case when it has them. skill-sync keeps the later of two edits to a file and drops the other, so an
-   * install on a copy that has not pulled another machine's edit would overwrite that edit everywhere: it first waits for
-   * this copy to pull each edited skill's latest synced edit. Each edited skill is written only while every one still has
-   * the text its new text was built on (`onSha`), checked again just before the writes, which land together: otherwise it
-   * fails with `SkillChangedError` and writes none of them. A new skill is written and put on the synced list
-   * (`AddToSynced`) before them, so no rule moved into it is ever missing from the synced skills. Once they land, each
-   * deleted skill's folder is removed (skill-sync deletes each file everywhere, and the server takes a skill with no file
-   * left off the list it shows, its `history.md` first appended to the primary skill's) and each example file is written
-   * or deleted. Installing the same change again, after a
-   * `SkillChangedError`, adds no second history entry, example, case or skill.
+   * Installs a change to the synced skills in one commit: each edited skill's new text, each new skill, each deleted
+   * skill's folder gone (its history first carried into the primary skill's `history/<skill>/`), the change's history
+   * entry as the primary skill's file `history/<item>.md` (the primary skill is the one its feedback is about, or the
+   * one a consolidation restructures), its example file and A/B case when it has them, and each example file written or
+   * deleted. No skill's `history.md`, the history up to the first such file, is read or written. Each edited or deleted
+   * skill must still hold the text the change was built on (`onText`), and the commit lands only on the commit those
+   * texts were read at: otherwise it fails with `SkillChangedError` and writes nothing. Installing the same change again,
+   * after a lost answer, finds every file holding what it would write and commits nothing.
    */
   readonly install: (input: {
     readonly primary: string;
-    readonly edited: ReadonlyArray<{ readonly skill: string; readonly onSha: string; readonly newText: string }>;
+    readonly edited: ReadonlyArray<{ readonly skill: string; readonly onText: string; readonly newText: string }>;
     readonly created: ReadonlyArray<{ readonly skill: string; readonly text: string }>;
-    readonly deleted: ReadonlyArray<{ readonly skill: string; readonly onSha: string }>;
+    readonly deleted: ReadonlyArray<{ readonly skill: string; readonly onText: string }>;
     readonly examples: ReadonlyArray<ExampleWrite>;
-    readonly history: string;
+    /** The change's history entry, and the feedback item it is for, which names its file. */
+    readonly history: { readonly item: string; readonly entry: string };
     readonly maybeExample: Option.Option<{ readonly name: string; readonly text: string }>;
     readonly maybeEvalCase: Option.Option<{ readonly file: string; readonly json: string }>;
   }) => Effect.fn.Return<Installed, SkillFilesFailure | SkillChangedError>;
   /**
-   * Waits until skill-sync's server lists the skill edited at or after `since` (unix ms), which means every machine pulls
-   * the installed text, and checks the copy still holds `afterSha`; another machine's later edit that replaced it fails
-   * with `SkillChangedError`. Gives the synced list's line for it.
+   * Reads the repository's head again and checks the skill still holds the installed text (`afterSha`) there, which every
+   * machine then pulls; a later commit that replaced it fails with `SkillChangedError`. Gives the line naming the commit.
    */
-  readonly confirmSynced: (input: {
-    readonly skill: string;
-    readonly since: number;
-    readonly afterSha: string;
-  }) => Effect.fn.Return<string, SkillFilesFailure | SkillChangedError>;
+  readonly confirmSynced: (input: { readonly skill: string; readonly afterSha: string }) => Effect.fn.Return<string, SkillFilesFailure | SkillChangedError>;
 }
 
 export interface ISkillFiles extends RefinementFiles {
@@ -441,26 +426,6 @@ export interface ISkillFiles extends RefinementFiles {
   readonly cases: () => Effect.fn.Return<ReadonlyArray<CaseFile>, SkillFilesFailure>;
   /** One hash of every synced skill's text (`skillsTextShaOf`). */
   readonly textSha: () => Effect.fn.Return<string, SkillFilesFailure>;
-  /** Whether every skill this copy holds has pulled the latest edit the synced list shows for it. */
-  readonly syncedUp: () => Effect.fn.Return<boolean, SkillFilesFailure>;
 }
 
 export class SkillFiles extends Context.Service<SkillFiles, ISkillFiles>()("SkillFiles") {}
-
-/** The synced list as skill-sync's server holds it, read by the daemon this runs in. */
-export type SyncedSkills = () => Promise<ReadonlyArray<ListedSkill>>;
-
-/** A skill's last synced edit: when (unix ms) and on which machine, and the line naming it for an install's record. */
-export interface SyncedEdit {
-  readonly at: number;
-  readonly machine: string;
-  readonly line: string;
-}
-
-/** A skill's last synced edit in the synced list; none for a skill not on it or with no files yet. Pure. */
-export const findSyncedEdit = (skills: ReadonlyArray<ListedSkill>, skill: string): Option.Option<SyncedEdit> =>
-  Option.flatMap(
-    Array.findFirst(skills, ({ name }) => name === skill),
-    ({ files, maybeEdit }) =>
-      Option.map(maybeEdit, ({ at, by }) => ({ at, machine: by, line: `${skill}: ${files} files, last edited ${new Date(at).toISOString()} on ${by}` })),
-  );

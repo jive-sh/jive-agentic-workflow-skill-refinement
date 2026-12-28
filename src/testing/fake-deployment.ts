@@ -7,11 +7,21 @@ const Call = Schema.fromJsonString(Schema.Struct({ path: Schema.String, args: Sc
 export const DEPLOYMENT = "https://destination.convex.cloud";
 export const TOKEN = "fixture-token";
 
+/** The organization's `resourceCall`, as a test answers it: what the run's call was, and the connector's answer. */
+export type ResourceCallAnswer = (args: Readonly<Record<string, unknown>>) => Promise<unknown>;
+
 /**
- * The organization's deployment as a worker reaches it: it gives out `maybeClaim`, as JSON, keeps every call, and answers
- * each call to a function in `refused` with that error.
+ * The organization's deployment as a worker reaches it: it gives out `maybeClaim`, as JSON, answers each resource call
+ * with `maybeResourceCall` and each call to a function in `refused` with that error, and keeps every call.
  */
-export const fakeDeployment = (maybeClaim: Option.Option<string>, refused: Readonly<Record<string, string>> = {}) => {
+export const fakeDeployment = (
+  maybeClaim: Option.Option<string>,
+  answering: { readonly maybeResourceCall: Option.Option<ResourceCallAnswer>; readonly refused: Readonly<Record<string, string>> } = {
+    maybeResourceCall: Option.none(),
+    refused: {},
+  },
+) => {
+  const { maybeResourceCall, refused } = answering;
   const calls: Array<typeof Call.Type> = [];
   const answers: Readonly<Record<string, string>> = {
     "workers:budgets": "[]",
@@ -26,18 +36,26 @@ export const fakeDeployment = (maybeClaim: Option.Option<string>, refused: Reado
       expect(Option.fromNullOr(headers.get("authorization"))).toEqual(Option.some(`Bearer ${TOKEN}`));
       const call = Schema.decodeUnknownSync(Call)(Option.getOrThrow(Option.fromNullishOr(sent.body)));
       calls.push(call);
-      const answer = Option.match(Record.get(refused, call.path), {
-        onNone: () => `{"status":"success","value":${Option.getOrElse(Record.get(answers, call.path), () => "null")}}`,
-        onSome: (errorMessage) => JSON.stringify({ status: "error", errorMessage }),
-      });
-      return new Response(answer, { headers: { "content-type": "application/json" } });
+      const json = { "content-type": "application/json" };
+      const maybeRefusal = Record.get(refused, call.path);
+      if (Option.isSome(maybeRefusal)) return new Response(JSON.stringify({ status: "error", errorMessage: maybeRefusal.value }), { headers: json });
+      if (call.path === "workers:resourceCall" && Option.isSome(maybeResourceCall)) {
+        const [args] = call.args;
+        const answered = await maybeResourceCall.value(args).then(
+          (value) => ({ status: "success", value }),
+          (e: unknown) => ({ status: "error", errorMessage: e instanceof Error ? e.message : String(e) }),
+        );
+        return new Response(JSON.stringify(answered), { headers: json });
+      }
+      const value = Option.getOrElse(Record.get(answers, call.path), () => "null");
+      return new Response(`{"status":"success","value":${value}}`, { headers: json });
     },
     { preconnect: fetch.preconnect },
   );
   return {
     request,
     paths: () => calls.map(({ path }) => path),
-    /** What the worker sent to the function `path`. */
+    /** What the worker sent to the function `path`: the first call to it. */
     sentTo: (path: string) =>
       Option.getOrThrow(
         Option.map(
@@ -45,5 +63,7 @@ export const fakeDeployment = (maybeClaim: Option.Option<string>, refused: Reado
           ({ args: [given] }) => given,
         ),
       ),
+    /** What the worker sent to the function `path`, every call to it in order. */
+    allSentTo: (path: string) => calls.filter((call) => call.path === path).map(({ args: [given] }) => given),
   };
 };

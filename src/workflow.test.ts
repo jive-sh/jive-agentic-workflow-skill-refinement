@@ -9,9 +9,8 @@ import { skillRefinement } from "./generated/skillRefinement";
 import { managedWorkerServices } from "./managed-worker";
 import { AgentRunner } from "./platform";
 import { modelGroups } from "./refinement";
-import { SkillSyncServiceFilesLive, type SkillSyncServiceRequest } from "./skills/skill-sync-service";
 import { shaOf } from "./skills/skill-text";
-import { fakeSkillSyncService } from "./testing/fake-skill-sync-service";
+import { fakeGitHost } from "./testing/fake-git-host";
 import {
   answering,
   BARE_SERVICES,
@@ -23,7 +22,7 @@ import {
   fakeJev,
   type FakeWrite,
   fakeWrite,
-  machineCache,
+  ITEM,
   RULE,
   RUN,
   runItem,
@@ -43,9 +42,6 @@ const CASES = `${SKILL}/evals/cases`;
 const isDraft = (call: Parameters<FakeWrite>[0]) => call.prompt.includes('Return only JSON: {"candidates"');
 const isGrade = (call: Parameters<FakeWrite>[0]) => call.prompt.startsWith("Grade what an agent decided");
 const countOf = (calls: ReadonlyArray<string>, kind: string) => calls.filter((call) => call === kind).length;
-/** The synced skills as the service at `request` holds them, read from the machine whose skills folder this is. */
-const servedBy = ({ skillsRoot, request }: { readonly skillsRoot: string; readonly request: SkillSyncServiceRequest }) =>
-  Option.some(SkillSyncServiceFilesLive({ cache: machineCache(skillsRoot), request }));
 
 test("activity distinguishes feedback, requeues and timer turns without changing runnable kinds", () => {
   const activity = activityOfGraph(skillRefinement.graph);
@@ -82,7 +78,9 @@ test("one item is classified, drafted, A/B tested, judged and installed, its rec
   });
   const skill = fs.readFileSync(skillFile, "utf8");
   expect(skill).toContain(BETTER);
-  expect(fs.readFileSync(path.join(skillDir, "history.md"), "utf8")).toContain('"reply first"');
+  // The entry is a file of its own, named for the item; the skill's history up to now is left as it was.
+  expect(fs.readFileSync(path.join(skillDir, "history", `${ITEM}.md`), "utf8")).toContain('"reply first"');
+  expect(fs.readFileSync(path.join(skillDir, "history.md"), "utf8")).toBe("# History\n");
   expect(fs.existsSync(path.join(skillDir, "examples", "tool-call-before-reply.md"))).toBe(true);
   expect(fs.existsSync(path.join(skillDir, "evals", "cases", "case-03.json"))).toBe(true);
   // The record is the task's own, its files named within the synced skills, so it needs no particular machine.
@@ -90,7 +88,7 @@ test("one item is classified, drafted, A/B tested, judged and installed, its rec
     skill: SKILL,
     rebased: false,
     rule: "makes the rule prominent",
-    files: [`${SKILL}/SKILL.md`, `${SKILL}/history.md`, `${SKILL}/examples/tool-call-before-reply.md`, `${CASES}/case-03.json`],
+    files: [`${SKILL}/SKILL.md`, `${SKILL}/history/${ITEM}.md`, `${SKILL}/examples/tool-call-before-reply.md`, `${CASES}/case-03.json`],
   });
   // Three chosen cases and the item's own, under the current text and the one candidate that applies, two samples each.
   expect(countOf(calls, "reply")).toBe(4 * 2 * 2);
@@ -199,27 +197,27 @@ test("a winner over a size limit fails before Install is handed to any worker", 
 
 test("an install that meets another edit each time gives up after three tries and overwrites none", async () => {
   const { skillsRoot } = setUp(root, "always-raced");
-  const service = fakeSkillSyncService(skillsRoot);
+  const host = fakeGitHost(skillsRoot);
   const file = `${SKILL}/SKILL.md`;
   let edits = 0;
   const raceNext = () => {
-    service.beforeNextWrite(() => {
-      service.edit(file, `${service.held(file)}- Edit ${++edits}.\n`);
+    host.beforeNextCommit(() => {
+      host.edit(file, `${host.held(file)}- Edit ${++edits}.\n`);
       raceNext();
     });
   };
   const done = await runItem({
     ...RUN,
     skillsRoot,
-    maybeSkillFiles: servedBy({ skillsRoot, request: service.request }),
+    maybeHost: Option.some(host),
     before: (step) => {
       if (step === "install") raceNext();
     },
   });
-  expect(failureOf(done)).toBe(`skill ${SKILL} changed while the change was being made on it`);
+  expect(failureOf(done)).toBe(`the skills repository changed while the change to ${SKILL} was being made on it`);
   expect(edits).toBe(3);
-  expect(service.held(file)).toEndWith("- Edit 1.\n- Edit 2.\n- Edit 3.\n");
-  expect(service.held(file)).not.toContain(BETTER);
+  expect(host.held(file)).toEndWith("- Edit 1.\n- Edit 2.\n- Edit 3.\n");
+  expect(host.held(file)).not.toContain(BETTER);
 });
 
 test("a step no subscription was free for fails as an outside failure with the reset the machine's writer gives, and the item keeps what it has", async () => {
@@ -305,41 +303,33 @@ test.each([
 
 test("an install resumes after another worker lost the write response, without a second edit or case", async () => {
   const { skillsRoot } = setUp(root, "lost-write");
-  const service = fakeSkillSyncService(skillsRoot);
-  const maybeSkillFiles = servedBy({ skillsRoot, request: service.request });
-  const ready = await runItem({ ...RUN, skillsRoot, maybeSkillFiles, maybeUntil: Option.some("judge") });
+  const host = fakeGitHost(skillsRoot);
+  const maybeHost = Option.some(host);
+  const ready = await runItem({ ...RUN, skillsRoot, maybeHost, maybeUntil: Option.some("judge") });
   expect(ready.result).toEqual(Stopped({ outcome: "winner" }));
   const resume = { ...RUN, skillsRoot, startAt: "install", fields: ready.fields, files: ready.task.files };
-  let lost = false;
-  const interrupted = await runItem({
-    ...resume,
-    maybeSkillFiles: servedBy({
-      skillsRoot,
-      request: async (...[at, ...options]) => {
-        const response = await service.request(at, ...options);
-        if (!lost && at === "/files") {
-          lost = true;
-          throw new Error("lost the write response");
-        }
-        return response;
-      },
-    }),
-  });
-  expect(String(failureOf(interrupted))).toContain("lost the write response");
-  expect(service.held(`${SKILL}/SKILL.md`)).toContain(BETTER);
+  host.loseNextCommitAnswer();
+  const interrupted = await runItem({ ...resume, maybeHost });
+  // The commit landed but its answer was lost, which says nothing of the item: the run is no try.
+  expect(failureOf(interrupted)).toBeInstanceOf(OutsideServiceUnavailable);
+  expect(failureOf(interrupted)).toMatchObject({ service: "git-host", reason: expect.stringContaining("could not be committed") });
+  expect(host.held(`${SKILL}/SKILL.md`)).toContain(BETTER);
   for (let retry = 0; retry < 2; retry++) {
-    const done = await runItem({ ...resume, maybeSkillFiles });
+    const done = await runItem({ ...resume, maybeHost });
     expect(done.result).toEqual(Ended({ end: "installed" }));
   }
-  expect(service.held(`${SKILL}/history.md`).split("## Reply before any tool call")).toHaveLength(2);
-  expect(service.held(`${CASES}/case-03.json`)).toContain("reply first");
-  expect(Object.keys(service.texts())).not.toContain(`${CASES}/case-04.json`);
+  expect(host.held(`${SKILL}/history/${ITEM}.md`).split("## Reply before any tool call")).toHaveLength(2);
+  expect(host.held(`${SKILL}/history.md`)).toBe("# History\n");
+  expect(host.held(`${CASES}/case-03.json`)).toContain("reply first");
+  expect(Object.keys(host.texts())).not.toContain(`${CASES}/case-04.json`);
+  // The lost commit is the only one Install made: neither retry committed anything.
+  expect(host.calls.filter((call) => call.startsWith("commitSource Install"))).toHaveLength(1);
 });
 
 test("one candidate changes two skills and retires only the contradicted example before A/B", async () => {
   const { skillsRoot } = setUp(root, "two-skills");
-  const service = fakeSkillSyncService(skillsRoot);
-  const original = service.held(`${OWNER}/SKILL.md`);
+  const host = fakeGitHost(skillsRoot);
+  const original = host.held(`${OWNER}/SKILL.md`);
   const edits = [
     { find: RULE, replace: BETTER },
     { skill: OWNER, find: "Improve the skills.", replace: "Improve the skills. Keep them concise." },
@@ -350,14 +340,14 @@ test("one candidate changes two skills and retires only the contradicted example
     ...RUN,
     skillsRoot,
     write: (call) => (isDraft(call) ? draft : fakeWrite()(call)),
-    maybeSkillFiles: servedBy({ skillsRoot, request: service.request }),
+    maybeHost: Option.some(host),
     jev: answering(fakeJev(), ({ key, state, answer }) => (isContradicted(key, state) ? 0.95 : answer)),
   });
   expect(done.result).toEqual(Ended({ end: "installed" }));
-  expect(service.held(`${OWNER}/SKILL.md`)).toBe(original.replace("Improve the skills.", "Improve the skills. Keep them concise."));
-  expect(service.held(`${SKILL}/SKILL.md`)).toContain(BETTER);
-  expect(service.held(`${SKILL}/evals/retired/case-01.json`)).toContain("reply first");
-  expect(Object.keys(service.texts())).not.toContain(`${CASES}/case-01.json`);
+  expect(host.held(`${OWNER}/SKILL.md`)).toBe(original.replace("Improve the skills.", "Improve the skills. Keep them concise."));
+  expect(host.held(`${SKILL}/SKILL.md`)).toContain(BETTER);
+  expect(host.held(`${SKILL}/evals/retired/case-01.json`)).toContain("reply first");
+  expect(Object.keys(host.texts())).not.toContain(`${CASES}/case-01.json`);
   expect(done.fields["chosenCases"]).toEqual(["case-02", "good-01"]);
 });
 
@@ -370,48 +360,49 @@ test("a missing handover file blocks the draft before any writer sees incomplete
   expect(calls).not.toContain("draft");
 });
 
-test("a temporary Skill Sync outage leaves the item retryable with the service's reason", async () => {
-  const { skillsRoot } = setUp(root, "unavailable-skill-sync");
-  const maybeSkillFiles = servedBy({ skillsRoot, request: async () => new Response("busy", { status: 503 }) });
-  const failure = failureOf(await runItem({ ...RUN, skillsRoot, maybeSkillFiles }));
+test("a skills repository the organization can't reach leaves the item retryable with the reason", async () => {
+  const { skillsRoot } = setUp(root, "unavailable-repository");
+  const host = fakeGitHost(skillsRoot);
+  host.goDown();
+  const failure = failureOf(await runItem({ ...RUN, skillsRoot, maybeHost: Option.some(host) }));
   expect(failure).toBeInstanceOf(OutsideServiceUnavailable);
-  expect(failure).toMatchObject({ service: "skill-sync", reason: expect.stringContaining("HTTP 503") });
+  expect(failure).toMatchObject({ service: "git-host", reason: expect.stringContaining("the organization's server is unreachable") });
 });
 
 test("a concurrent edit to a candidate's example survives the installer's outer retry", async () => {
   const { skillsRoot } = setUp(root, "example-race");
-  const service = fakeSkillSyncService(skillsRoot);
+  const host = fakeGitHost(skillsRoot);
   const example = `${SKILL}/examples/existing.md`;
-  service.edit(example, "original");
+  host.edit(example, "original");
   const rewritten = `"examples":[{"skill":"${SKILL}","name":"existing.md","text":"the draft"}],"edits"`;
   const done = await runItem({
     ...RUN,
     skillsRoot,
-    maybeSkillFiles: servedBy({ skillsRoot, request: service.request }),
+    maybeHost: Option.some(host),
     write: (call) => (isDraft(call) ? draftText().replace('"edits"', rewritten) : fakeWrite()(call)),
     before: (step) => {
-      if (step === "install") service.beforeNextWrite(() => service.edit(example, "newer edit"));
+      if (step === "install") host.beforeNextCommit(() => host.edit(example, "newer edit"));
     },
   });
   expect(String(failureOf(done))).toContain("changed after the winner was chosen");
-  expect(service.held(example)).toBe("newer edit");
+  expect(host.held(example)).toBe("newer edit");
 });
 
 test("another item taking the next case number never overwrites it or strands the winner", async () => {
   const { skillsRoot } = setUp(root, "case-race");
-  const service = fakeSkillSyncService(skillsRoot);
-  const other = service.held(`${CASES}/case-02.json`).replace("case-02", "case-03");
+  const host = fakeGitHost(skillsRoot);
+  const other = host.held(`${CASES}/case-02.json`).replace("case-02", "case-03");
   const done = await runItem({
     ...RUN,
     skillsRoot,
-    maybeSkillFiles: servedBy({ skillsRoot, request: service.request }),
+    maybeHost: Option.some(host),
     before: (step) => {
-      if (step === "install") service.edit(`${CASES}/case-03.json`, other);
+      if (step === "install") host.edit(`${CASES}/case-03.json`, other);
     },
   });
   expect(done.result).toEqual(Ended({ end: "installed" }));
-  expect(service.held(`${CASES}/case-03.json`)).toBe(other);
-  expect(service.held(`${CASES}/case-04.json`)).toContain(String(done.fields["item"]));
+  expect(host.held(`${CASES}/case-03.json`)).toBe(other);
+  expect(host.held(`${CASES}/case-04.json`)).toContain(String(done.fields["item"]));
 });
 
 const CHECKING = { ...modelGroups.checking.choices[0], connector: "Classifier" };

@@ -1,4 +1,4 @@
-import { Workflow } from "@jive-sh/workflow-platform";
+import { Resources, Workflow } from "@jive-sh/workflow-platform";
 import { Array, Effect, Option, pipe, Result, Schema, String as Str } from "effect";
 import { readText, RefinementMachine } from "./env";
 import { checkpointFor, winnerOf } from "./install";
@@ -8,7 +8,9 @@ import { AgentRunner, FileStore } from "./platform";
 import { activityDetails, DraftReply, modelGroups, needsClassifier, steps, titles, type Activities, type StepKey } from "./refinement";
 import { InstallCheckpoint } from "./refinement/change";
 import { inputsOf, sharedInputsOf } from "./requeue";
-import { shaOf, SkillFiles } from "./skills/skill-text";
+import { RepositorySkillFilesLive } from "./skills/repository-skill-files";
+import { shaOf } from "./skills/skill-text";
+import { SKILLS_RESOURCE } from "./skills/skills-repository";
 import { guarded, RETRIES, step, type Task } from "./steps-shared";
 import { Writer } from "./writer/interface";
 
@@ -199,7 +201,8 @@ const activityOf = (key: StepKey) => {
     effects: "effects" in details ? details.effects : [],
   };
 };
-const sharedServices = [SkillFiles, FileStore, RefinementMachine] as const;
+/** Every step reads the skills or A/B cases, and Choose examples, Retire cases and Install write them: each reaches the repository. */
+const sharedServices = [Resources.Resources, FileStore, RefinementMachine] as const;
 const decisionServices = [Jev, ...sharedServices] as const;
 
 type GroupStep<Group extends "drafting" | "checking"> = {
@@ -214,7 +217,7 @@ const binding = <const S extends readonly [string, ...string[]]>(key: StepKey, e
   maybeRetries: Option.some(RETRIES),
   run: function* (task: Task) {
     return yield* guarded(function* () {
-      const { left, fields, maybeNote, files } = yield* claim(key, task);
+      const { left, fields, maybeNote, files } = yield* Effect.provide(claim(key, task), RepositorySkillFilesLive);
       const reported = pipe(Workflow.outcome(exit(left)), Workflow.withFields(fields), Workflow.withFiles(files));
       // An empty note is none: a step that has nothing to say records no note.
       return Option.match(maybeNote, { onNone: () => reported, onSome: (note) => Workflow.withNote(note)(reported) });
@@ -228,7 +231,7 @@ const decision = <K extends GroupStep<"checking">>(key: K, exit: Exit<(typeof st
     ...binding<(typeof steps)[K]["endStates"]>(key, steps[key].endStates, exit),
     modelGroup,
     activity: activityOf(key),
-    access: { ...Workflow.NO_ACCESS, services: decisionServices },
+    access: { ...Workflow.NO_ACCESS, services: decisionServices, resources: [SKILLS_RESOURCE] },
   });
 };
 const agent = <K extends GroupStep<"drafting">>(key: K, exit: Exit<(typeof steps)[K]["endStates"]>) => {
@@ -241,7 +244,7 @@ const agent = <K extends GroupStep<"drafting">>(key: K, exit: Exit<(typeof steps
     access: {
       ...Workflow.NO_ACCESS,
       services: [AgentRunner, ...(classifier ? decisionServices : sharedServices)],
-      resources: classifier ? [modelGroups.checking.choices[0].resource] : [],
+      resources: [...(classifier ? [modelGroups.checking.choices[0].resource] : []), SKILLS_RESOURCE],
     },
   });
 };

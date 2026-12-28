@@ -6,10 +6,9 @@ import { type IRefinementMachine, RefinementMachine } from "../env";
 import { answersEvery, type IJev, Jev, JevError, type JevQuestion } from "../jev/interface";
 import { AgentRunner } from "../platform";
 import { folderCache, type managedWorkerServices } from "../managed-worker";
-import type { SkillFiles } from "../skills/skill-text";
 import type { MachineWriter } from "../writer/interface";
+import { fakeGitHost, type FakeGitHost } from "./fake-git-host";
 import { endAfter, runStoredStep, stepAfter, StoredFields, type StoredTask, taskAfter } from "./recorded-run";
-import { SkillFilesLive } from "./skill-folder";
 
 /**
  * The whole workflow in memory, for the tests: each step's own code runs on fakes of the services it declares, and the
@@ -199,10 +198,9 @@ export const BARE_WRITER: MachineWriter = {
   runsOn: "claude-opus-5-5",
   write: unexpected("call of the machine's writer"),
 };
-/** A managed worker's services on that machine and writer, with no sign-in and no skill service. */
+/** A managed worker's services on that machine and writer, with no sign-in. */
 export const BARE_SERVICES: Parameters<typeof managedWorkerServices>[0] = {
   machine: BARE_MACHINE,
-  skillSync: unexpected("request of the skill service"),
   jev: { maybeConnector: Option.none(), apiKey: () => "", model: "jev-latest" },
   writer: BARE_WRITER,
   writeTranscript: async ({ name }) => ({ name, ref: `ref-${name}` }),
@@ -227,8 +225,8 @@ interface RunInput {
   readonly jev: IJev;
   /** The machine the steps run on, given the harness's own. */
   readonly machine: (machine: IRefinementMachine) => IRefinementMachine;
-  /** The synced skills the steps read and install into; none, and it is the skills folder itself. */
-  readonly maybeSkillFiles: Option.Option<Layer.Layer<SkillFiles>>;
+  /** The git host holding the skills repository the steps read and commit to; none, and one whose head is the skills folder. */
+  readonly maybeHost: Option.Option<FakeGitHost>;
   /** The task's fields as stored. */
   readonly fields: object;
   readonly files: Readonly<Record<string, string>>;
@@ -237,6 +235,8 @@ interface RunInput {
   /** Runs before each step on the text of the task's files, by name; a test changes the skill or a file here. */
   readonly before: (step: string, files: Map<string, string>) => void;
 }
+/** The feedback item `RUN` hands over, as skill-sync's intake names it. */
+export const ITEM = "2026-11-17T00-00-00-reply-first";
 /** An item just handed over, on a machine that takes work without a model selection. */
 export const RUN: Omit<RunInput, "skillsRoot"> = {
   write: fakeWrite(),
@@ -244,20 +244,13 @@ export const RUN: Omit<RunInput, "skillsRoot"> = {
   maybeAgentRunner: Option.none(),
   jev: fakeJev(),
   machine: (machine) => machine,
-  maybeSkillFiles: Option.none(),
-  fields: { item: "2026-11-17T00-00-00-reply-first", machine: "testbox" },
+  maybeHost: Option.none(),
+  fields: { item: ITEM, machine: "testbox" },
   files: { "item.md": 'His words: "reply first". What drew it: I ran a tool before replying.' },
   startAt: "calibrate",
   maybeUntil: Option.none(),
   before: () => {},
 };
-
-const syncedFrom = (skillsRoot: string) => async () =>
-  ["agentic-collaboration", "autonomous-skill-refinement"].map((name) => ({
-    name,
-    files: 9,
-    maybeEdit: Option.some({ at: fs.statSync(path.join(skillsRoot, name, "SKILL.md")).mtimeMs, by: "testbox" }),
-  }));
 
 /** Runs one item through the workflow until it ends, a step fails, or the step `maybeUntil` names has run. */
 export const runItem = async (input: RunInput) => {
@@ -281,7 +274,7 @@ export const runItem = async (input: RunInput) => {
       AgentRunner,
       Option.getOrElse(input.maybeAgentRunner, () => fakeRunner(input.write)),
     ),
-    Option.getOrElse(input.maybeSkillFiles, () => SkillFilesLive({ root: skillsRoot, syncedSkills: syncedFrom(skillsRoot) })),
+    Option.getOrElse(input.maybeHost, () => fakeGitHost(skillsRoot)).layer,
   );
   let task: StoredTask = { fields: JSON.stringify(input.fields), files: input.files, notes: [] };
   const trace: string[] = [];

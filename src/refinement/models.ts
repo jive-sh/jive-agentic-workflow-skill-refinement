@@ -7,6 +7,8 @@ export const resources = {
   writer3: writer,
   writer4: writer,
   jev: { provider: "classifier", type: "classifier", permissions: ["classify"] },
+  /** The repository whose top-level folders are the synced skills: read each run, and written one commit at a time. */
+  skills: { provider: "git-host", type: "repository", permissions: ["read", "write-source"] },
 } as const;
 
 // Preserve slots even when a machine has only a subset of the subscriptions.

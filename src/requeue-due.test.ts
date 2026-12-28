@@ -1,4 +1,4 @@
-/** What the 5-minute turn sends back: which parked items, through which event, how many at most, and only from up-to-date skills. */
+/** What the 5-minute turn sends back: which parked items, through which event, how many at most, read against the repository's head. */
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import type { Tasks as TasksModule } from "@jive-sh/workflow-platform";
 import { Effect, Layer, Option, Schema } from "effect";
@@ -7,14 +7,16 @@ import path from "node:path";
 import { JUDGE_BASELINES, RefinementMachine } from "./env";
 import { FileStore, Tasks } from "./platform";
 import { inputsOf, requeueDue, requeueTurn, sharedInputsOf } from "./requeue";
-import { SkillFiles, type SyncedSkills } from "./skills/skill-text";
+import { RepositorySkillFilesLive } from "./skills/repository-skill-files";
+import { SkillFiles } from "./skills/skill-text";
 import { refinementTask } from "./task";
+import { fakeGitHost, type FakeGitHost } from "./testing/fake-git-host";
 import { BARE_MACHINE, machineCache, setUp } from "./testing/harness";
-import { SkillFilesLive } from "./testing/skill-folder";
 
 const root = path.join(import.meta.dir, "../.synctest", `requeue-${Date.now().toString(36)}`);
+let host: FakeGitHost;
 beforeAll(() => {
-  setUp(root, "skills");
+  host = fakeGitHost(setUp(root, "skills").skillsRoot);
 });
 afterAll(() => {
   fs.rmSync(root, { recursive: true, force: true });
@@ -34,17 +36,14 @@ const parked = (input: { readonly taskId: string; readonly end: string; readonly
 /** An item that ended before what it runs on changed. */
 const changed = (taskId: string, end: string) => parked({ taskId, end, fields: { inputs: "an older version" } });
 
-const NOTHING_SYNCED: SyncedSkills = async () => [];
-
 const machine = { ...BARE_MACHINE, cache: machineCache(skillsRoot), baselines: JUDGE_BASELINES };
-const filesLayer = (syncedSkills: SyncedSkills) => SkillFilesLive({ root: skillsRoot, syncedSkills });
 
 /** One turn over `tasks`, with every read of them kept. */
-const turn = async (input: { readonly tasks: ReadonlyArray<FoundTask>; readonly syncedSkills: SyncedSkills }) => {
+const turn = async (input: { readonly tasks: ReadonlyArray<FoundTask> }) => {
   const asked: Array<Parameters<TasksModule.ITasks["find"]>[0]> = [];
   const services = Layer.mergeAll(
     Layer.succeed(RefinementMachine, machine),
-    filesLayer(input.syncedSkills),
+    host.layer,
     Layer.succeed(Tasks, {
       *find(query) {
         asked.push(query);
@@ -95,13 +94,10 @@ const parkedAt = (end: string, limit: number) => ({
 });
 const currentInputs = () =>
   Effect.runPromise(
-    Effect.provide(
-      Effect.gen(function* () {
-        const files = yield* SkillFiles;
-        return inputsOf(ITEM, sharedInputsOf({ machine, skillsSha: yield* files.textSha() }));
-      }),
-      filesLayer(NOTHING_SYNCED),
-    ),
+    Effect.gen(function* () {
+      const files = yield* SkillFiles;
+      return inputsOf(ITEM, sharedInputsOf({ machine, skillsSha: yield* files.textSha() }));
+    }).pipe(Effect.provide(RepositorySkillFilesLive), Effect.provide(Layer.merge(host.layer, Layer.succeed(RefinementMachine, machine)))),
   );
 
 const WHY = "sent back to be run again: what it ran on changed: its text, a skill, Draft, the judge or Jev's model";
@@ -122,10 +118,7 @@ const checked = (input: { readonly others: ReadonlyArray<ReturnType<typeof sentB
 
 test("an item goes back from each parked end once what it ran on changed, and only this workflow's tasks are read", async () => {
   const ends = ["noWinner", "noCandidate", "noLongerApplies", "judgeNotCalibrated", "failed"];
-  const { asked, outcome } = await turn({
-    tasks: [...ends, "installed", "retracted", "checked"].map((end) => changed(`at ${end}`, end)),
-    syncedSkills: NOTHING_SYNCED,
-  });
+  const { asked, outcome } = await turn({ tasks: [...ends, "installed", "retracted", "checked"].map((end) => changed(`at ${end}`, end)) });
   expect(reported(outcome)).toEqual(checked({ others: ends.map((end) => sentBack(`at ${end}`, WHY)), note: "5 parked items sent back" }));
   expect(asked).toEqual([...ends.map((end) => parkedAt(end, 200)), parkedAt("waitingOnService", 45)]);
 });
@@ -137,36 +130,30 @@ test("an item whose inputs stand, or that never recorded any, stays parked", asy
       parked({ taskId: "none yet", end: "failed", fields: JSON.parse('{"inputs":null}') }),
       parked({ taskId: "from before inputs were kept", end: "failed", fields: {} }),
     ],
-    syncedSkills: NOTHING_SYNCED,
   });
   expect(reported(outcome)).toEqual(checked({ others: [], note: "0 parked items sent back" }));
 });
 
+test("an item whose inputs stood goes back once a commit changes a skill", async () => {
+  const inputs = await currentInputs();
+  host.edit("autonomous-skill-refinement/SKILL.md", `${host.held("autonomous-skill-refinement/SKILL.md")}- A rule committed since.\n`);
+  const { outcome } = await turn({ tasks: [parked({ taskId: "stood", end: "noWinner", fields: { inputs } })] });
+  expect(reported(outcome)).toEqual(checked({ others: [sentBack("stood", WHY)], note: "1 parked items sent back" }));
+});
+
 test("one turn sends back at most 50 items, the most the organization accepts", async () => {
-  const { asked, outcome } = await turn({
-    tasks: globalThis.Array.from({ length: 60 }, (_, index) => changed(`item ${index}`, "noCandidate")),
-    syncedSkills: NOTHING_SYNCED,
-  });
+  const { asked, outcome } = await turn({ tasks: globalThis.Array.from({ length: 60 }, (_, index) => changed(`item ${index}`, "noCandidate")) });
   expect(outcome.others).toHaveLength(50);
   expect(outcome.maybeNote).toEqual(Option.some("50 parked items sent back"));
   expect(asked).toHaveLength(2);
 });
 
 test("an item still at the retired waitingOnService end goes back whatever its inputs", async () => {
-  const { outcome } = await turn({ tasks: [parked({ taskId: "waiting", end: "waitingOnService", fields: {} })], syncedSkills: NOTHING_SYNCED });
+  const { outcome } = await turn({ tasks: [parked({ taskId: "waiting", end: "waitingOnService", fields: {} })] });
   expect(reported(outcome)).toEqual(
     checked({
       others: [sentBack("waiting", "sent back to be run again: it waited at waitingOnService, which 0.5.0 retired")],
       note: "1 parked items sent back",
     }),
   );
-});
-
-test("a machine whose skills are behind the synced list compares nothing", async () => {
-  const { asked, outcome } = await turn({
-    tasks: [changed("changed", "failed")],
-    syncedSkills: async () => [{ name: "not-pulled-yet", files: 1, maybeEdit: Option.some({ at: 1, by: "another" }) }],
-  });
-  expect(reported(outcome)).toEqual(checked({ others: [], note: "this machine's skills aren't up to date with the synced list; nothing is compared" }));
-  expect(asked).toEqual([]);
 });

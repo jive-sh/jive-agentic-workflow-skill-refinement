@@ -1,4 +1,4 @@
-import type { SelectedModel } from "@jive-sh/workflow-platform";
+import type { Resources, SelectedModel } from "@jive-sh/workflow-platform";
 import { Array, Effect, Layer, Option, Record, Schema } from "effect";
 import fs from "node:fs";
 import path from "node:path";
@@ -6,7 +6,6 @@ import type { RefinementMachine } from "../env";
 import { skillRefinement } from "../generated/skillRefinement";
 import type { Jev } from "../jev/interface";
 import { type AgentRunner, FileStore, Tasks } from "../platform";
-import type { SkillFiles } from "../skills/skill-text";
 
 /** A task as the organization keeps it between two steps: its fields as JSON, and its files' text and its notes, oldest first. */
 export const StoredTask = Schema.Struct({
@@ -56,7 +55,7 @@ export const runStoredStep = (input: {
   readonly step: string;
   readonly task: StoredTask;
   readonly maybeModelChoice: Option.Option<SelectedModel>;
-  readonly services: Layer.Layer<SkillFiles | RefinementMachine | AgentRunner | Jev>;
+  readonly services: Layer.Layer<Resources.Resources | RefinementMachine | AgentRunner | Jev>;
 }) =>
   Effect.gen(function* () {
     const { step, task } = input;

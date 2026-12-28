@@ -9,7 +9,6 @@ import { Effect, Layer, Option, pipe } from "effect";
 import { type IMachineCache, JUDGE_BASELINES, RefinementMachine, type IRefinementMachine } from "./env";
 import { JevLive, type JevConfig } from "./jev/impl";
 import { findItem, type ManagedTurn, StepEnd, withoutAddressesOrCredentials } from "./managed-turn";
-import { SkillSyncServiceFilesLive, type SkillSyncServiceRequest } from "./skills/skill-sync-service";
 import { SelectedWriter, writerOn } from "./writer/impl";
 import type { MachineWriter } from "./writer/interface";
 
@@ -26,6 +25,8 @@ const functions = {
   heartbeat: makeFunctionReference<"mutation">("workers:heartbeat"),
   findTasks: makeFunctionReference<"query">("workers:findTasks"),
   maybeBudgets: Option.some(makeFunctionReference<"query">("workers:budgets")),
+  // Each step's `Resources` calls, the skills repository's included, go to the organization as the step's run.
+  maybeResourceCall: Option.some(makeFunctionReference<"action">("workers:resourceCall")),
 };
 
 type BoundModel = Agents.BoundInference;
@@ -97,12 +98,12 @@ const agentRunnerOn = (input: { readonly writer: MachineWriter; readonly writeTr
 };
 
 /**
- * The daemon resolves the organization's selected writer on this machine and supplies its sign-in to the
- * skill-sync service, which the steps read from and Install writes through.
+ * The daemon resolves the organization's selected writer on this machine. The skills are no service of the machine's:
+ * each step reaches the repository the organization bound through the platform's `Resources`, which the worker makes for
+ * each run it claims.
  */
 export const managedWorkerServices = (input: {
   readonly machine: Omit<IRefinementMachine, "jevModel" | "maybeBindings" | "maybeWriters">;
-  readonly skillSync: SkillSyncServiceRequest;
   readonly jev: JevConfig;
   readonly writer: MachineWriter;
   readonly writeTranscript: RunFiles["write"];
@@ -115,7 +116,6 @@ export const managedWorkerServices = (input: {
       maybeWriters: input.writer.maybeSelection,
     }),
     JevLive(input.jev),
-    SkillSyncServiceFilesLive({ request: input.skillSync, cache: input.machine.cache }),
     Layer.succeed(Agents.AgentRunner, agentRunnerOn(input)),
   );
 
@@ -253,7 +253,6 @@ export const runManagedTurn = async (
   input: Parameters<typeof managedWorkerTurn>[0] & {
     /** The machine's folder for the workflow's caches, never synced. */
     readonly cacheRoot: string;
-    readonly skillSync: SkillSyncServiceRequest;
     readonly jev: JevConfig;
     readonly writer: MachineWriter;
   },
@@ -277,7 +276,6 @@ export const runManagedTurn = async (
             now: () => Date.now() / 1000,
             baselines: JUDGE_BASELINES,
           },
-          skillSync: input.skillSync,
           jev: input.jev,
           writer: input.writer,
           writeTranscript: async (transcript) => {

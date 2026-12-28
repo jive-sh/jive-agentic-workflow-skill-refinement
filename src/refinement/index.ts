@@ -23,9 +23,9 @@
  *                     each candidate, two samples each.
  *   Judge             each reply goes to its case kind's judge: an action case to the Opus judge, a reply case to Jev;
  *                     candidates are ranked by their passes.
- *   Install           the best candidate that fails no case the current text passes, the shortest of equals, is written
- *                     to the synced skills, rebased on any edit made to them since Draft, then skill-sync's synced list
- *                     must show each skill it wrote edited after the install.
+ *   Install           the best candidate that fails no case the current text passes, the shortest of equals, is committed
+ *                     to the skills repository, rebased on any edit committed since Draft, then the repository's head
+ *                     must still hold each skill it wrote as installed.
  *
  * With no winner (or no candidate that applies), Draft writes new candidates once more in the same run, reading why each
  * reply failed, against the same case; the current text's replies and verdicts are reused, so only the new candidates
@@ -1283,7 +1283,7 @@ export const refinementSteps = <R, E extends { readonly reason: string }, F, I, 
           itemText: yield* deps.intake.text(input.item),
           mustShrink: false,
           mayDeleteRules: false,
-          history: reply.history,
+          history: { item: input.item, entry: reply.history },
           maybeExample: Option.some(reply.example),
           maybeEvalCase: Option.some({ file: caseFile, json: fileJson(evalCase) }),
           cases: { folder: evalCasesFolder(deps.folders), retiredFolder, by: input.item },

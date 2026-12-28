@@ -258,7 +258,7 @@ export const versionSkills = (input: {
   return { current: of(texts), candidates: input.changes.map((change) => of(textsAfter({ texts, change }))) };
 };
 
-/** A change's installed record: each skill it wrote or deleted and the synced list's line for each it wrote. */
+/** A change's installed record: each skill it wrote or deleted, and for each it wrote the line naming the commit that holds it. */
 export const InstalledChange = Schema.Struct({
   skill: Schema.String,
   skills: Schema.Array(Schema.String),
@@ -461,11 +461,11 @@ export const makeChange = <R, E extends { readonly reason: string }>({
     });
 
   /**
-   * INSTALLS A WINNER on the skills' text as it is now, which may hold edits made since Draft read them (here, or pulled
-   * from another machine): its exact replacements are applied to that text, so every edit outside the lines it replaces is
-   * kept, and on text that changed since Draft its gates run again. An edit landing during the install, or one from another
-   * machine replacing it afterwards, rebases it again, up to `INSTALL_TRIES` times. Then the synced list must show each
-   * skill it wrote edited after the install, and each case it merges is retired into the one it merges into.
+   * INSTALLS A WINNER on the skills' text as it is now, which may hold edits committed since Draft read them: its exact
+   * replacements are applied to that text, so every edit outside the lines it replaces is kept, and on text that changed
+   * since Draft its gates run again. A commit landing during the install, or one replacing it afterwards, rebases it
+   * again, up to `INSTALL_TRIES` times. Then the repository's head must still hold each skill it wrote as installed, and
+   * each case it merges is retired into the one it merges into.
    */
   const installCandidate = (input: {
     /** The sources the winner was chosen on, when they were saved before this worker took the step. */
@@ -478,7 +478,8 @@ export const makeChange = <R, E extends { readonly reason: string }>({
     readonly itemText: string;
     readonly mustShrink: boolean;
     readonly mayDeleteRules: boolean;
-    readonly history: string;
+    /** The change's history entry, and the feedback item it is for, which names its file. */
+    readonly history: { readonly item: string; readonly entry: string };
     readonly maybeExample: Option.Option<{ readonly name: string; readonly text: string }>;
     readonly maybeEvalCase: Option.Option<{ readonly file: string; readonly json: string }>;
     readonly cases: { readonly folder: string; readonly retiredFolder: string; readonly by: string };
@@ -519,24 +520,22 @@ export const makeChange = <R, E extends { readonly reason: string }>({
             })
           : { ...UNMEASURED, applies: true, why: "applies", authorizations: Option.some(input.authorizations) };
         if (!checked.applies) return yield* Effect.fail(`the skills it changes changed since Draft, and the winner no longer applies to it: ${checked.why}`);
-        const before = Date.now();
-        const onSha = (skill: string) => Option.getOrThrow(findSha(now.texts, skill));
+        const onText = (skill: string) => textIn(plainTexts(now), skill);
         const attempt = yield* Effect.result(
           Effect.gen(function* () {
             const installed = yield* files.install({
               primary: input.historySkill,
-              edited: [...change.edited].map(([skill, newText]) => ({ skill, onSha: onSha(skill), newText })),
+              edited: [...change.edited].map(([skill, newText]) => ({ skill, onText: onText(skill), newText })),
               created: [...change.created].filter(([skill]) => !now.texts.has(skill)).map(([skill, text]) => ({ skill, text })),
-              deleted: [...change.deleted].map((skill) => ({ skill, onSha: onSha(skill) })),
+              deleted: [...change.deleted].map((skill) => ({ skill, onText: onText(skill) })),
               examples: change.examples.map((example) => ({ ...example, basis: basisOf(example) })),
               history: input.history,
               maybeExample: input.maybeExample,
               maybeEvalCase: input.maybeEvalCase,
             });
-            const since = Option.match(maybeCheckpoint, { onNone: () => before, onSome: ({ at }) => at });
             const lines: string[] = [];
             for (const { skill, maybeAfterSha } of installed.skills)
-              if (Option.isSome(maybeAfterSha)) lines.push(yield* files.confirmSynced({ skill, since, afterSha: maybeAfterSha.value }));
+              if (Option.isSome(maybeAfterSha)) lines.push(yield* files.confirmSynced({ skill, afterSha: maybeAfterSha.value }));
             return { installed, lines };
           }),
         );

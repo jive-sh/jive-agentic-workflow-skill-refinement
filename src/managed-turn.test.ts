@@ -6,15 +6,16 @@ import { afterAll, expect, test } from "bun:test";
 import { Array, Effect, Layer, Option, Record, Result, Schema } from "effect";
 import fs from "node:fs";
 import path from "node:path";
-import { RefinementMachine } from "./env";
+import { type IMachineCache, RefinementMachine } from "./env";
 import { skillRefinement } from "./generated/skillRefinement";
 import { findItem, StepEnd, withoutAddressesOrCredentials } from "./managed-turn";
 import { managedWorkerServices, managedWorkerTurn } from "./managed-worker";
 import { AgentRunner } from "./platform";
 import { resources } from "./refinement";
 import { DEPLOYMENT, fakeDeployment, TOKEN } from "./testing/fake-deployment";
+import { REPOSITORY } from "./testing/fake-git-host";
 import { runStoredStep, stepAfter, type StoredTask, taskAfter } from "./testing/recorded-run";
-import { BARE_SERVICES, BARE_WRITER } from "./testing/harness";
+import { BARE_SERVICES, BARE_WRITER, BETTER } from "./testing/harness";
 import { choiceFor, machineOf, START, STORED_ITEMS } from "./testing/stored-items";
 import { WriterError } from "./writer/interface";
 
@@ -41,7 +42,7 @@ let turns = 0;
 /** The worker's one turn on the item at `step`, with every call it made of the deployment and every file it kept. */
 const turnAt = async (
   step: string,
-  writing: Layer.Layer<AgentRunner> | Layer.Layer<AgentRunner | RefinementMachine> = unboundRunner,
+  writingOn: (cache: IMachineCache) => Layer.Layer<AgentRunner> | Layer.Layer<AgentRunner | RefinementMachine> = () => unboundRunner,
   refused: Readonly<Record<string, string>> = {},
 ) => {
   turns += 1;
@@ -50,10 +51,14 @@ const turnAt = async (
   const choice = choiceFor(step);
   // A step that writes also needs the classifier.
   const offered = [choice, ...[choiceFor("classify")].filter(({ resource }) => resource !== choice.resource)];
-  const bound = offered.map(({ resource, model }) => {
-    const [, declared] = Option.getOrThrow(Array.findFirst(Object.entries(resources), ([name]) => name === resource));
-    return [resource, { ...declared, connection: "worker", instance: model }] as const;
-  });
+  const bound = [
+    ...offered.map(({ resource, model }) => {
+      const [, declared] = Option.getOrThrow(Array.findFirst(Object.entries(resources), ([name]) => name === resource));
+      return [resource, { ...declared, connection: "worker", instance: model }] as const;
+    }),
+    // The skills repository the organization bound, on its own GitHub connection.
+    ["skills", { ...resources.skills, connection: "github", instance: REPOSITORY.id }] as const,
+  ];
   const claim = JSON.stringify({
     workflow: "skillRefinement",
     step,
@@ -67,7 +72,11 @@ const turnAt = async (
     modelChoice: choice,
     resources: Object.fromEntries(bound),
   });
-  const deployment = fakeDeployment(Option.some(claim), refused);
+  // The organization's `resourceCall` passes the run's call to the connector the resource is bound to: here, the fake host.
+  const deployment = fakeDeployment(Option.some(claim), {
+    maybeResourceCall: Option.some((args) => Effect.runPromise(Effect.gen(() => machine.host.resources.call(Schema.decodeUnknownSync(ResourceCall)(args))))),
+    refused,
+  });
   const turned = await Effect.runPromise(
     managedWorkerTurn({
       deployment: new URL(DEPLOYMENT),
@@ -87,13 +96,25 @@ const turnAt = async (
         },
       }),
       request: deployment.request,
-    }).pipe(Effect.provide(Layer.merge(machine.services, writing))),
+    }).pipe(Effect.provide(Layer.merge(machine.services, writingOn(machine.cache)))),
   );
-  return { turned, deployment, kept, task };
+  return { turned, deployment, kept, task, host: machine.host };
 };
 
-/** The worker's own runner on a machine whose bound subscription fails for `reason`. */
-const failingWriter = (reason: string) => {
+/** A run's call to a resource as the organization's `resourceCall` gets it. */
+const ResourceCall = Schema.Struct({
+  run: Schema.String,
+  resource: Schema.String,
+  module: Schema.String,
+  function: Schema.String,
+  args: Schema.Record(Schema.String, Schema.Unknown),
+});
+/** The functions of the skills repository a turn called, in order. */
+const resourceFunctions = (deployment: ReturnType<typeof fakeDeployment>) =>
+  deployment.allSentTo("workers:resourceCall").map((sent) => Schema.decodeUnknownSync(ResourceCall)(sent).function);
+
+/** The worker's own runner on a machine whose bound subscription fails for `reason`, keeping the machine's own cache. */
+const failingWriter = (reason: string) => (cache: IMachineCache) => {
   const selected = choiceFor("draft");
   const backend = {
     tool: "private-account",
@@ -105,6 +126,7 @@ const failingWriter = (reason: string) => {
   };
   const services = managedWorkerServices({
     ...BARE_SERVICES,
+    machine: { ...BARE_SERVICES.machine, cache },
     jev: { ...BARE_SERVICES.jev, maybeConnector: Option.some(choiceFor("classify").connector) },
     writer: { ...BARE_WRITER, selectionFor: () => Option.some({ run: (use) => use(backend) }) },
   });
@@ -131,10 +153,36 @@ const tookStep = (input: { readonly step: string; readonly end: StepEnd; readonl
   maybeInstalledTask: input.maybeInstalledTask,
 });
 
+test("a step's commit goes to the skills repository through the organization's resourceCall, as the step's run", async () => {
+  const { deployment, host } = await turnAt("install");
+  const headBefore = Option.getOrThrow(
+    Array.findFirst(
+      deployment.allSentTo("workers:resourceCall").map((sent) => Schema.decodeUnknownSync(ResourceCall)(sent)),
+      (call) => call.function === "commitSource",
+    ),
+  );
+  expect(headBefore).toMatchObject({
+    run: "run-1",
+    resource: "skills",
+    module: "repositories",
+    args: {
+      repositoryImmutableId: REPOSITORY.repositoryImmutableId,
+      ownerImmutableId: REPOSITORY.ownerImmutableId,
+      branch: "main",
+      expectedHead: expect.stringMatching(/^[0-9a-f]{40}$/),
+      title: "Install a change to agentic-collaboration",
+    },
+  });
+  expect(headBefore.args).not.toHaveProperty("id");
+  expect(host.held("agentic-collaboration/SKILL.md")).toContain(BETTER);
+  // One head read, the repository's ids for the commit, the commit itself; then the heads that confirm it, and the merged case's retirement.
+  expect(resourceFunctions(deployment)).toEqual(["defaultBranchHead", "get", "commitSource", "defaultBranchHead", "defaultBranchHead", "commitSource"]);
+});
+
 test("an installed item is reported with its record, and the turn names its step, run, item and task", async () => {
   const { turned, deployment, kept, task } = await turnAt("install");
   expect(turned).toEqual(tookStep({ step: "install", end: StepEnd.Completed({ endState: "installed" }), maybeInstalledTask: Option.some("task-1") }));
-  expect(deployment.paths()).toEqual(["workers:budgets", "workers:take", "workers:complete"]);
+  expect(deployment.paths().filter((called) => called !== "workers:resourceCall")).toEqual(["workers:budgets", "workers:take", "workers:complete"]);
   expect(deployment.sentTo("workers:take")).toMatchObject({ worker: "device", leaseMs: 120_000 });
   const completed = deployment.sentTo("workers:complete");
   expect(completed).toMatchObject({ run: "run-1", workflow: "skillRefinement", endState: "installed" });
@@ -149,7 +197,8 @@ test("an installed item is reported with its record, and the turn names its step
 
 test("a step whose writer fails is reported with the reason the writer gave, and names no account of the machine", async () => {
   const { turned, deployment, kept } = await turnAt("draft", failingWriter("Primary failed to write"));
-  expect(deployment.paths()).toEqual(["workers:budgets", "workers:take", "workers:fail"]);
+  expect(deployment.paths().filter((called) => called !== "workers:resourceCall")).toEqual(["workers:budgets", "workers:take", "workers:fail"]);
+  expect(resourceFunctions(deployment)).toEqual(["defaultBranchHead"]);
   const failed = deployment.sentTo("workers:fail");
   const reason = "Error: the agent run failed: WriterError: Primary failed to write";
   expect(failed).toMatchObject({ run: "run-1", error: reason });
@@ -182,7 +231,7 @@ test("the reason a turn returns keeps no address, no host of the deployment, no 
 });
 
 test("an end state the organization refused is the run's failure, with no installed task and no address in its reason", async () => {
-  const { turned, deployment } = await turnAt("install", unboundRunner, { "workers:complete": `Refused at ${DEPLOYMENT}/api/mutation for ${TOKEN}` });
+  const { turned, deployment } = await turnAt("install", () => unboundRunner, { "workers:complete": `Refused at ${DEPLOYMENT}/api/mutation for ${TOKEN}` });
   expect(deployment.paths()).toContain("workers:fail");
   const { maybeStep, maybeInstalledTask } = turned;
   expect(maybeInstalledTask).toEqual(Option.none());

@@ -1,11 +1,13 @@
-import { type OtherTaskWrite, Tasks as TasksModule, Workflow } from "@jive-sh/workflow-platform";
-import { Option, pipe, Schema } from "effect";
+import { type OtherTaskWrite, Resources, Tasks as TasksModule, Workflow } from "@jive-sh/workflow-platform";
+import { Effect, Option, pipe, Schema } from "effect";
 import { FileStore, Tasks } from "./platform";
 import { step } from "./steps-shared";
 import { draftVersion } from "./refinement";
 import { RefinementMachine, readText } from "./env";
 import { judgeVersion } from "./evals/cases";
+import { RepositorySkillFilesLive } from "./skills/repository-skill-files";
 import { shaOf, SkillFiles } from "./skills/skill-text";
+import { SKILLS_RESOURCE } from "./skills/skills-repository";
 
 /**
  * Everything an item runs on beyond its text that every machine computes the same: the skills' text, Draft's and the
@@ -52,9 +54,8 @@ const RETIRED_WAITING_ON_SERVICE = "waitingOnService";
 
 /**
  * The step the workflow's 5-minute timer starts, on a turn task that carries no item of its own. It sends back each
- * parked item whose reason to wait is gone (`findRerunReason`), and each item still at the retired `waitingOnService` end. It
- * acts only while this machine's skills are up to date with the synced list, so a copy that hasn't pulled an edit yet
- * never counts it as a changed input.
+ * parked item whose reason to wait is gone (`findRerunReason`), and each item still at the retired `waitingOnService` end.
+ * It compares against the skills at the repository's head, which every machine reads alike.
  */
 export const requeueDue = step.code({
   ...Workflow.STEP_DEFAULTS,
@@ -67,15 +68,19 @@ export const requeueDue = step.code({
   endStates: ["checked"],
   access: {
     ...Workflow.NO_ACCESS,
-    services: [SkillFiles, RefinementMachine, Tasks, FileStore],
+    services: [Resources.Resources, RefinementMachine, Tasks, FileStore],
     tasks: { read: ["skillRefinement"], write: ["skillRefinement"] },
+    resources: [SKILLS_RESOURCE],
   },
   run: function* () {
     const machine = yield* RefinementMachine;
     const tasks = yield* Tasks;
-    const files = yield* SkillFiles;
-    if (!(yield* files.syncedUp()))
-      return pipe(Workflow.outcome("checked"), Workflow.withNote("this machine's skills aren't up to date with the synced list; nothing is compared"));
+    const files = yield* Effect.provide(
+      Effect.gen(function* () {
+        return yield* SkillFiles;
+      }),
+      RepositorySkillFilesLive,
+    );
     const sharedInputs = sharedInputsOf({ machine, skillsSha: yield* files.textSha() });
     const others: Array<OtherTaskWrite> = [];
     const complete = () => pipe(Workflow.outcome("checked"), Workflow.withOthers(others), Workflow.withNote(`${others.length} parked items sent back`));

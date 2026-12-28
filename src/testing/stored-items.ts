@@ -1,5 +1,6 @@
-import type { SelectedModel } from "@jive-sh/workflow-platform";
+import { Resources, type SelectedModel } from "@jive-sh/workflow-platform";
 import { Array, Effect, Layer, Option, Record, Schema } from "effect";
+import { FetchHttpClient } from "effect/http";
 import fs from "node:fs";
 import path from "node:path";
 import { RefinementMachine } from "../env";
@@ -8,8 +9,7 @@ import { AgentRunner } from "../platform";
 import type { IRefinementMachine } from "../env";
 import { modelGroups } from "../refinement";
 import { shaOf } from "../skills/skill-text";
-import { SkillSyncServiceFilesLive } from "../skills/skill-sync-service";
-import { fakeSkillSyncService } from "./fake-skill-sync-service";
+import { fakeGitHost } from "./fake-git-host";
 import {
   answering,
   BARE_MACHINE,
@@ -32,7 +32,7 @@ export const RecordedRun = Schema.Struct({
   steps: Schema.Array(RecordedStep),
   cache: Schema.Record(Schema.String, Schema.String),
   skills: Schema.Record(Schema.String, Schema.String),
-  /** Each write the steps sent to the skill service, sorted: its path, and its body's hash. */
+  /** Each commit the steps sent to the skills repository, sorted: its title, and its arguments' hash. */
   sent: Schema.Array(Schema.String),
   /** The hash of each request the steps made of a model, sorted: a parked item runs again when the prompts change. */
   asked: Schema.Array(Schema.String),
@@ -213,7 +213,7 @@ export const machineOf = ({ root, name, item }: { readonly root: string; readonl
     fs.mkdirSync(path.dirname(path.join(skillsRoot, file)), { recursive: true });
     fs.writeFileSync(path.join(skillsRoot, file), text);
   }
-  const service = fakeSkillSyncService(skillsRoot);
+  const host = fakeGitHost(skillsRoot);
   const cache = machineCache(skillsRoot);
   const asked: string[] = [];
   const sent: string[] = [];
@@ -258,22 +258,23 @@ export const machineOf = ({ root, name, item }: { readonly root: string; readonl
     }),
     Layer.succeed(Jev, jev),
     Layer.succeed(AgentRunner, fakeRunner(write)),
-    SkillSyncServiceFilesLive({
-      request: (at, init) => {
-        const bodies = Option.toArray(Option.fromNullishOr(init.body)).map((body) => shaOf(String(body)));
-        if (Option.contains(Option.fromUndefinedOr(init.method), "PUT")) sent.push([at, ...bodies].join(" "));
-        return service.request(at, init);
+    Layer.succeed(FetchHttpClient.Fetch, host.fetch),
+    Layer.succeed(Resources.Resources, {
+      *call(input) {
+        if (input.function === "commitSource") sent.push(`${String(input.args["title"])} ${shaOf(JSON.stringify(input.args))}`);
+        return yield* host.resources.call(input);
       },
-      cache,
     }),
   );
   return {
     services,
+    host,
+    cache,
     asked,
-    skills: () => service.texts(),
+    skills: () => host.texts(),
     sent,
-    /** What the machine keeps: each file it downloaded only by its name, which is its hash. */
-    kept: () => Record.map(textsUnder(machineCacheFolder(skillsRoot)), (text, file) => (file.startsWith("skill-sync-service/content/") ? "" : text)),
+    /** What the machine keeps: the tree it downloaded only by its name, since every file of it is in `skills`. */
+    kept: () => Record.map(textsUnder(machineCacheFolder(skillsRoot)), (text, file) => (file.startsWith("skills-repository/") ? "" : text)),
   };
 };
 
