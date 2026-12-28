@@ -1,16 +1,16 @@
-import type { ModelGroups } from "@jive-sh/workflow-platform"
+import type { ModelGroups } from "@jive-sh/workflow-platform";
 
-const writer = { provider: "agentic", type: "generative-inference", permissions: ["generate"] } as const
+const writer = { provider: "agentic", type: "generative-inference", permissions: ["generate"] } as const;
 export const resources = {
   writer1: writer,
   writer2: writer,
   writer3: writer,
   writer4: writer,
   jev: { provider: "classifier", type: "classifier", permissions: ["classify"] },
-} as const
+} as const;
 
 // Preserve slots even when a machine has only a subset of the subscriptions.
-const opus = "claude-opus-5-5"
+const opus = "claude-opus-5-5";
 export const modelGroups = {
   drafting: {
     kind: "agent",
@@ -27,4 +27,4 @@ export const modelGroups = {
     title: "Skill classifier",
     choices: [{ resource: "jev", model: "jev-latest" }],
   },
-} as const satisfies ModelGroups<typeof resources>
+} as const satisfies ModelGroups<typeof resources>;

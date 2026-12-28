@@ -2,13 +2,13 @@
   "$schema": "./package.schema.json",
   "name": "jive-agentic-workflow-skill-refinement",
   "description": "The skill refinement workflow: one feedback item becomes a tested change to the synced skills.",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "license": "MIT",
   "type": "module",
   "scripts": {
     "jive:cicd:get-config": "jive-agentic-workflow cicd get-config",
     "jive:cicd:build": "jive-agentic-workflow cicd build",
-    "jive:cicd:audit": "tsc --noEmit -p tsconfig.json && tsc -p tsconfig.consumer.json && bun test src",
+    "jive:cicd:audit": "jive-agentic-workflow cicd audit",
     "jive:cicd:deploy:plan": "jive-agentic-workflow cicd deploy-plan",
     "jive:cicd:upload-artifacts": "jive-agentic-workflow cicd upload-artifacts",
     "jive:cicd:deploy": "jive-agentic-workflow cicd deploy",
@@ -46,7 +46,7 @@
     "effect": "^4.1.7"
   },
   "devDependencies": {
-    "@jive-sh/workflow-platform": "5.6.0",
+    "@jive-sh/workflow-platform": "5.6.2",
     "@types/bun": "^1.4.5",
     "convex": "^1.51.0",
     "convex-test": "0.0.76",

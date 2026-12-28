@@ -1,167 +1,211 @@
-import { type StepOutcome, Workflow } from "@jive-sh/workflow-platform"
-import { Effect, Option, Result, Schema } from "effect"
-import { readText, RefinementMachine } from "./env"
-import { checkpointFor, winnerOf } from "./install"
-import { Jev } from "./jev/interface"
-import { managedHost } from "./managed-host"
-import { AgentRunner, FileStore } from "./platform"
-import { activityDetails, DraftReply, modelGroups, needsClassifier, steps, titles, type Activities, type StepKey, type StepOutput } from "./refinement"
-import { InstallCheckpoint } from "./refinement/change"
-import { inputsOf, sharedInputsOf } from "./requeue"
-import { shaOf, SkillFiles } from "./skills/skill-text"
-import { guarded, RETRIES, step, type Task } from "./steps-shared"
-import type { RefinementFields } from "./task"
-import { Writer } from "./writer/interface"
+import { Workflow } from "@jive-sh/workflow-platform";
+import { Array, Effect, Option, pipe, Result, Schema, String as Str } from "effect";
+import { readText, RefinementMachine } from "./env";
+import { checkpointFor, winnerOf } from "./install";
+import { Jev } from "./jev/interface";
+import { managedHost } from "./managed-host";
+import { AgentRunner, FileStore } from "./platform";
+import { activityDetails, DraftReply, modelGroups, needsClassifier, steps, titles, type Activities, type StepKey } from "./refinement";
+import { InstallCheckpoint } from "./refinement/change";
+import { inputsOf, sharedInputsOf } from "./requeue";
+import { shaOf, SkillFiles } from "./skills/skill-text";
+import { guarded, RETRIES, step, type Task } from "./steps-shared";
+import { Writer } from "./writer/interface";
 
+/** What a pass has done so far: each step's result as JSON, and what Judge saved for Install. */
 const Progress = Schema.Struct({
   entries: Schema.Array(Schema.Struct({ key: Schema.String, value: Schema.Unknown })),
-  checkpoint: Schema.optionalKey(InstallCheckpoint),
-})
-const progressFile = "progress.json"
+  checkpoint: Schema.OptionFromOptionalKey(InstallCheckpoint),
+});
+const encodeProgress = Schema.encodeSync(Schema.fromJsonString(Progress));
+const progressFile = "progress.json";
+const decodeDraft = Schema.decodeUnknownEffect(Schema.fromJsonString(DraftReply));
+
+/** Ends a claim once its step has run: the workflow asks for the step `key` next. */
 class Next {
   constructor(readonly key: StepKey) {}
+}
+/** How a claim left its item: at the workflow's next step, or at none, or with a winner that no longer applies. */
+interface Left {
+  readonly maybeNext: Option.Option<StepKey>;
+  readonly gone: boolean;
 }
 
 /** A claim executes one activity. Replay earlier results in order, then stop before the next call.
  * The shared workflow chooses which step comes next, including whether a revised draft needs new examples. */
-const claim = (key: StepKey, task: Task) => Effect.gen(function* () {
-  const progress: Array<typeof Progress.Type.entries[number]> = []
-  let checkpoint: InstallCheckpoint | undefined
-  if (key !== "CALIBRATE") {
-    const raw = yield* readText(task.files, progressFile)
-    if (shaOf(raw) !== task.fields.progressSha) return yield* Effect.fail("The step records changed after the last claim")
-    const saved = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Progress))(raw)
-    progress.push(...saved.entries)
-    checkpoint = saved.checkpoint
-  }
-  const {runtime, machine, files, text, writes, writer, spend} = yield* managedHost(task, key, checkpoint)
-  let position = 0
-  let completed = false
-  const activity = <K extends StepKey>(name: K) => ({
-    run: <E,R>(execute: Effect.Effect<StepOutput<K>,E,R>) => Effect.gen(function* () {
-      if (completed) return yield* Effect.fail(new Next(name))
-      const record = progress[position++]
-      if (record) {
-        if (record.key !== name) return yield* Effect.fail("Unexpected activity in this task: " + record.key)
-        const value = yield* Schema.decodeUnknownEffect(steps[name].success)(record.value)
-        return value as StepOutput<K>
-      }
-      if (name !== key) return yield* Effect.fail("The workflow needs " + name + " before " + key)
-      const value = yield* execute
-      progress.push({key:name, value})
-      completed = true
-      return value
-    })
-  })
-  const activities: Activities<unknown, never> = {
-    CALIBRATE: activity("CALIBRATE"), CLASSIFY: activity("CLASSIFY"), DRAFT: activity("DRAFT"),
-    CHOOSE: activity("CHOOSE"), RETIRE: activity("RETIRE"), AB: activity("AB"), JUDGE: activity("JUDGE"), INSTALL: activity("INSTALL")
-  }
-  const recorded = <K extends StepKey>(name: K) => {
-    const entry = progress.findLast(p => p.key === name)
-    return Schema.decodeUnknownSync(steps[name].success)(entry?.value) as StepOutput<K>
-  }
-  let rule = ""
-  if (key === "INSTALL") {
-    const draft = task.fields.draft
-    const ranked = task.fields.ranked
-    if (!draft || !ranked) return yield* Effect.fail("No draft and verdicts recorded")
-    const draftBytes = yield* text(draft.file)
-    const decoded = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(DraftReply))(draftBytes)
-    const verified = winnerOf({
-      draft: {...decoded, skill: draft.skill, draftedOn: draft.draftedOn, raw: draftBytes},
-      draftBytes, draftSha: draft.sha, judgedText: yield* text(ranked.file), rankedSha: ranked.sha,
-      winner: ranked.winner, wordsAfter: new Map(recorded("DRAFT").candidates.flatMap((c,i) => c.words ? [[i+1,c.words.after]] : [])),
-    })
-    if (Result.isFailure(verified)) return yield* Effect.fail(verified.failure)
-    if (verified.success.number !== recorded("JUDGE").winner) return yield* Effect.fail("The recorded winner changed")
-    rule = verified.success.candidate.summary
-  }
-  const result = yield* Effect.result(runtime.runFeedback({run:task.fields.item, item:task.fields.item, steps:activities}).pipe(
-    Effect.provideService(Writer, writer),
-  ))
-  let next: StepKey | undefined
-  if (Result.isFailure(result)) {
-    if (result.failure instanceof Next) next = result.failure.key
-    else if (key === "INSTALL" && typeof result.failure === "string" && result.failure.includes("no longer applies")) {
-      const failureNote = result.failure
-      return {
-        next,
-        gone: true,
-        report: <const End extends string>(endState: End): StepOutcome<End, RefinementFields> =>
-          Workflow.withNote(failureNote)(Workflow.outcome(endState)),
-      }
-    } else return yield* Effect.fail(result.failure)
-  }
-  if (!completed) return yield* Effect.fail("The claim ran no activity")
-  if (key === "JUDGE" && next === "INSTALL") {
-    const draft = recorded("DRAFT")
-    const winner = recorded("JUDGE").winner
-    const raw = yield* text(draft.file)
-    if (shaOf(raw) !== task.fields.draft?.sha) return yield* Effect.fail("the draft file isn't the one Draft recorded")
-    const reply = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(DraftReply))(raw)
-    checkpoint = yield* checkpointFor(draft.skill, reply, winner)
-  }
-  const saved = JSON.stringify({entries:progress, checkpoint})
-  writes.set(progressFile, saved)
-  const progressSha = shaOf(saved)
-  const note = <K extends StepKey>(name: K) => {
-    const reason: (output: StepOutput<K>) => string = steps[name].reason as (output: StepOutput<K>) => string
-    return reason(recorded(name))
-  }
-  const noteText = [note(key), spend.line].filter(Boolean).join("; ")
-  const newFiles = [...writes].map(([name,value]) => ({name,bytes:new TextEncoder().encode(value)}))
-  const calibrateInputs = key === "CALIBRATE"
-    ? inputsOf(yield* text("item.md"), sharedInputsOf({ machine, skillsSha: yield* files.textSha() }))
-    : ""
-  const draftRecord = key === "DRAFT" ? recorded("DRAFT") : null
-  const draftSha = draftRecord !== null ? shaOf(yield* text(draftRecord.file)) : ""
-  const rankedRecord = key === "JUDGE" ? recorded("JUDGE") : null
-  const rankedSha = rankedRecord !== null ? shaOf(yield* text(rankedRecord.file)) : ""
-  const applyFields = <const End extends string>(base: ReturnType<typeof Workflow.outcome<End>>): StepOutcome<End, RefinementFields> => {
-    if (key === "CALIBRATE") return Workflow.withFields({
-      round: 1, inputs: calibrateInputs,
-      classified: null, draft: null, chosenCases: null, previousWhy: null, currentText: null, ranked: null, installed: null, progressSha,
-    })(base)
-    if (key === "CLASSIFY") return Workflow.withFields({ classified: recorded(key), progressSha })(base)
-    if (key === "DRAFT" && draftRecord !== null) return Workflow.withFields({ round: progress.filter(p => p.key === key).length, draft: { ...draftRecord, sha: draftSha }, progressSha })(base)
-    if (key === "CHOOSE") return Workflow.withFields({ chosenCases: recorded(key).cases, progressSha })(base)
-    if (key === "RETIRE") {
-      const goneCases = new Set(recorded(key).retired.map(c => c.case))
-      return Workflow.withFields({ chosenCases: recorded("CHOOSE").cases.filter(id => !goneCases.has(id)), progressSha })(base)
+const claim = (key: StepKey, task: Task) =>
+  Effect.gen(function* () {
+    const progress: Array<(typeof Progress.Type.entries)[number]> = [];
+    let maybeCheckpoint = Option.none<InstallCheckpoint>();
+    if (key !== "CALIBRATE") {
+      const raw = yield* readText(task.files, progressFile);
+      if (!Option.contains(task.fields.progressSha, shaOf(raw))) return yield* Effect.fail("The step records changed after the last claim");
+      const saved = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Progress))(raw);
+      progress.push(...saved.entries);
+      maybeCheckpoint = saved.checkpoint;
     }
-    if (key === "JUDGE" && rankedRecord !== null) return Workflow.withFields({ ranked: { ...rankedRecord, sha: rankedSha }, progressSha })(base)
-    if (key === "INSTALL") return Workflow.withFields({ installed: { ...recorded(key), rule }, progressSha })(base)
-    return Workflow.withFields({ progressSha })(base)
-  }
-  return {
-    next,
-    gone: false,
-    report: <const End extends string>(endState: End): StepOutcome<End, RefinementFields> => {
-      const withFields = applyFields(Workflow.outcome(endState))
-      const withFiles = newFiles.length > 0 ? Workflow.withFiles(newFiles)(withFields) : withFields
-      return noteText.length > 0 ? Workflow.withNote(noteText)(withFiles) : withFiles
-    },
-  }
-})
+    const { runtime, machine, files, text, writes, writer, spend } = yield* managedHost({ task, key, maybeCheckpoint });
+    let position = 0;
+    let completed = false;
+    const activity = <A, I>(name: StepKey, { success }: { readonly success: Schema.Codec<A, I> }) => ({
+      run: <E, R>(execute: Effect.Effect<A, E, R>) =>
+        Effect.gen(function* () {
+          if (completed) return yield* Effect.fail(new Next(name));
+          const maybeRecord = Array.get(progress, position++);
+          if (Option.isSome(maybeRecord)) {
+            const record = maybeRecord.value;
+            if (record.key !== name) return yield* Effect.fail("Unexpected activity in this task: " + record.key);
+            return yield* Schema.decodeUnknownEffect(success)(record.value);
+          }
+          if (name !== key) return yield* Effect.fail("The workflow needs " + name + " before " + key);
+          const value = yield* execute;
+          progress.push({ key: name, value: yield* Schema.encodeEffect(success)(value) });
+          completed = true;
+          return value;
+        }),
+    });
+    const activities: Activities<unknown, never> = {
+      CALIBRATE: activity("CALIBRATE", steps.CALIBRATE),
+      CLASSIFY: activity("CLASSIFY", steps.CLASSIFY),
+      DRAFT: activity("DRAFT", steps.DRAFT),
+      CHOOSE: activity("CHOOSE", steps.CHOOSE),
+      RETIRE: activity("RETIRE", steps.RETIRE),
+      AB: activity("AB", steps.AB),
+      JUDGE: activity("JUDGE", steps.JUDGE),
+      INSTALL: activity("INSTALL", steps.INSTALL),
+    };
+    /** The step's latest result in this pass. */
+    const recorded = <A, I>(name: StepKey, { success }: { readonly success: Schema.Codec<A, I> }) =>
+      Effect.flatMap(
+        Effect.fromOption(
+          Array.findLast(progress, (entry) => entry.key === name),
+          () => `This task has no result of ${name}`,
+        ),
+        ({ value }) => Schema.decodeUnknownEffect(success)(value),
+      );
+    let rule = "";
+    if (key === "INSTALL") {
+      const { draft, ranked } = yield* Effect.fromOption(
+        Option.all({ draft: task.fields.draft, ranked: task.fields.ranked }),
+        () => "No draft and verdicts recorded",
+      );
+      const draftBytes = yield* text(draft.file);
+      const { candidates } = yield* decodeDraft(draftBytes);
+      const drafted = yield* recorded("DRAFT", steps.DRAFT);
+      const verified = winnerOf({
+        candidates,
+        draftBytes,
+        draftSha: draft.sha,
+        judgedText: yield* text(ranked.file),
+        rankedSha: ranked.sha,
+        maybeWinner: ranked.winner,
+        wordsAfter: new Map(drafted.candidates.flatMap((c, i) => Option.toArray(Option.map(c.words, ({ after }) => [i + 1, after] as const)))),
+      });
+      if (Result.isFailure(verified)) return yield* Effect.fail(verified.failure);
+      const { candidate, number } = verified.success;
+      const judged = yield* recorded("JUDGE", steps.JUDGE);
+      if (!Option.contains(judged.winner, number)) return yield* Effect.fail("The recorded winner changed");
+      rule = candidate.summary;
+    }
+    const result = yield* Effect.result(
+      runtime.runFeedback({ run: task.fields.item, item: task.fields.item, steps: activities }).pipe(Effect.provideService(Writer, writer)),
+    );
+    let left: Left = { maybeNext: Option.none(), gone: false };
+    if (Result.isFailure(result)) {
+      const { failure } = result;
+      if (failure instanceof Next) left = { maybeNext: Option.some(failure.key), gone: false };
+      else if (key === "INSTALL" && typeof failure === "string" && failure.includes("no longer applies"))
+        return { left: { ...left, gone: true }, maybeNote: Option.some(failure), fields: {}, files: [] };
+      else return yield* Effect.fail(failure);
+    }
+    if (!completed) return yield* Effect.fail("The claim ran no activity");
+    if (key === "JUDGE" && Option.contains(left.maybeNext, "INSTALL")) {
+      const drafted = yield* recorded("DRAFT", steps.DRAFT);
+      const { winner: maybeWinner } = yield* recorded("JUDGE", steps.JUDGE);
+      const raw = yield* text(drafted.file);
+      if (!Option.exists(task.fields.draft, ({ sha }) => sha === shaOf(raw))) return yield* Effect.fail("the draft file isn't the one Draft recorded");
+      maybeCheckpoint = yield* checkpointFor({ primary: drafted.skill, draft: yield* decodeDraft(raw), maybeWinner });
+    }
+    const saved = encodeProgress({ entries: progress, checkpoint: maybeCheckpoint });
+    writes.set(progressFile, saved);
+    /** What the step's result changes of the task, and the result in words. */
+    const { fields, reason } = yield* Effect.gen(function* () {
+      switch (key) {
+        case "CALIBRATE": {
+          const calibration = yield* recorded(key, steps.CALIBRATE);
+          const inputs = inputsOf(yield* text("item.md"), sharedInputsOf({ machine, skillsSha: yield* files.textSha() }));
+          return { fields: { ...NEW_PASS, inputs: Option.some(inputs) }, reason: steps.CALIBRATE.reason(calibration) };
+        }
+        case "CLASSIFY": {
+          const classified = yield* recorded(key, steps.CLASSIFY);
+          return { fields: { classified: Option.some(classified) }, reason: steps.CLASSIFY.reason(classified) };
+        }
+        case "DRAFT": {
+          const drafted = yield* recorded(key, steps.DRAFT);
+          const maybeDraft = Option.some({ ...drafted, sha: shaOf(yield* text(drafted.file)) });
+          return { fields: { round: progress.filter((p) => p.key === key).length, draft: maybeDraft }, reason: steps.DRAFT.reason(drafted) };
+        }
+        case "CHOOSE": {
+          const chosen = yield* recorded(key, steps.CHOOSE);
+          return { fields: { chosenCases: Option.some(chosen.cases) }, reason: steps.CHOOSE.reason(chosen) };
+        }
+        case "RETIRE": {
+          const retired = yield* recorded(key, steps.RETIRE);
+          const chosen = yield* recorded("CHOOSE", steps.CHOOSE);
+          const gone = new Set(retired.retired.map((c) => c.case));
+          return { fields: { chosenCases: Option.some(chosen.cases.filter((id) => !gone.has(id))) }, reason: steps.RETIRE.reason(retired) };
+        }
+        case "AB":
+          return { fields: {}, reason: steps.AB.reason(yield* recorded(key, steps.AB)) };
+        case "JUDGE": {
+          const ranked = yield* recorded(key, steps.JUDGE);
+          return { fields: { ranked: Option.some({ ...ranked, sha: shaOf(yield* text(ranked.file)) }) }, reason: steps.JUDGE.reason(ranked) };
+        }
+        case "INSTALL": {
+          const installed = yield* recorded(key, steps.INSTALL);
+          const lists = { skills: Option.some(installed.skills), created: Option.some(installed.created), deleted: Option.some(installed.deleted) };
+          return { fields: { installed: Option.some({ ...installed, ...lists, rule }) }, reason: steps.INSTALL.reason(installed) };
+        }
+      }
+    });
+    return {
+      left,
+      fields: { ...fields, progressSha: Option.some(shaOf(saved)) },
+      maybeNote: Option.liftPredicate([reason, spend.line].filter(Str.isNonEmpty).join("; "), Str.isNonEmpty),
+      files: [...writes].map(([name, value]) => ({ name, bytes: new TextEncoder().encode(value) })),
+    };
+  });
 
-const description = (key: StepKey) => {
-  const detail = activityDetails[key]
+/** What Calibrate clears of an earlier pass over the item. */
+const NEW_PASS = {
+  round: 1,
+  classified: Option.none(),
+  draft: Option.none(),
+  chosenCases: Option.none(),
+  previousWhy: Option.none(),
+  currentText: Option.none(),
+  ranked: Option.none(),
+  installed: Option.none(),
+};
+
+/** What the step does, as the platform's activity: the local runner's details of it, in the platform's terms. */
+const activityOf = (key: StepKey) => {
+  const details = activityDetails[key];
   return {
     ...Workflow.ACTIVITY_DEFAULTS,
     title: titles[key],
     description: steps[key].description,
-    ...("question" in detail ? { maybeQuestion: Option.some(detail.question) } : {}),
-    ...("effects" in detail ? { effects: detail.effects } : {}),
-  }
-}
-const sharedServices = [SkillFiles, FileStore, RefinementMachine] as const
-const decisionServices = [Jev, ...sharedServices] as const
+    maybeQuestion: "question" in details ? Option.some(details.question) : Option.none(),
+    effects: "effects" in details ? details.effects : [],
+  };
+};
+const sharedServices = [SkillFiles, FileStore, RefinementMachine] as const;
+const decisionServices = [Jev, ...sharedServices] as const;
 
 type GroupStep<Group extends "drafting" | "checking"> = {
-  [K in StepKey]: typeof steps[K]["modelGroup"] extends Group ? K : never
-}[StepKey]
-type Exit<S extends readonly [string, ...string[]]> = (next: StepKey | undefined, gone: boolean) => S[number]
+  [K in StepKey]: (typeof steps)[K]["modelGroup"] extends Group ? K : never;
+}[StepKey];
+type Exit<S extends readonly [string, ...string[]]> = (left: Left) => S[number];
 
 /** Translate the activity chosen by runFeedback to the corresponding BPMN exit. */
 const binding = <const S extends readonly [string, ...string[]]>(key: StepKey, endStates: S, exit: Exit<S>) => ({
@@ -170,38 +214,47 @@ const binding = <const S extends readonly [string, ...string[]]>(key: StepKey, e
   maybeRetries: Option.some(RETRIES),
   run: function* (task: Task) {
     return yield* guarded(function* () {
-      const { next, gone, report } = yield* claim(key, task)
-      return report(exit(next, gone))
-    })
+      const { left, fields, maybeNote, files } = yield* claim(key, task);
+      const reported = pipe(Workflow.outcome(exit(left)), Workflow.withFields(fields), Workflow.withFiles(files));
+      // An empty note is none: a step that has nothing to say records no note.
+      return Option.match(maybeNote, { onNone: () => reported, onSome: (note) => Workflow.withNote(note)(reported) });
+    });
   },
-})
+});
 
-const decision = <K extends GroupStep<"checking">>(key: K, exit: Exit<typeof steps[K]["endStates"]>) => {
-  const { modelGroup } = steps[key]
-  const bound = binding<typeof steps[K]["endStates"]>(key, steps[key].endStates, exit)
-  return step.decision({ ...bound, modelGroup, activity: description(key), access: { ...Workflow.NO_ACCESS, services: decisionServices } })
-}
-const agent = <K extends GroupStep<"drafting">>(key: K, exit: Exit<typeof steps[K]["endStates"]>) => {
-  const { modelGroup } = steps[key]
-  const classifier = needsClassifier(key)
-  return step.agent({
-    ...binding<typeof steps[K]["endStates"]>(key, steps[key].endStates, exit),
-    maybeActivity: Option.some(description(key)),
+const decision = <K extends GroupStep<"checking">>(key: K, exit: Exit<(typeof steps)[K]["endStates"]>) => {
+  const { modelGroup } = steps[key];
+  return step.decision({
+    ...binding<(typeof steps)[K]["endStates"]>(key, steps[key].endStates, exit),
     modelGroup,
+    activity: activityOf(key),
+    access: { ...Workflow.NO_ACCESS, services: decisionServices },
+  });
+};
+const agent = <K extends GroupStep<"drafting">>(key: K, exit: Exit<(typeof steps)[K]["endStates"]>) => {
+  const { modelGroup } = steps[key];
+  const classifier = needsClassifier(key);
+  return step.agent({
+    ...binding<(typeof steps)[K]["endStates"]>(key, steps[key].endStates, exit),
+    modelGroup,
+    maybeActivity: Option.some(activityOf(key)),
     access: {
       ...Workflow.NO_ACCESS,
       services: [AgentRunner, ...(classifier ? decisionServices : sharedServices)],
       resources: classifier ? [modelGroups.checking.choices[0].resource] : [],
     },
-  })
-}
+  });
+};
 
-export const calibrate = agent("CALIBRATE", next => next ? "usable" : "notUsable")
-export const classify = decision("CLASSIFY", () => "classified")
-export const draft = agent("DRAFT", next =>
-  next === "CHOOSE" ? "drafted" : next === "AB" ? "covered" : next === "DRAFT" ? "draftAgain" : "noneApplied")
-export const choose = decision("CHOOSE", () => "chosen")
-export const retire = decision("RETIRE", () => "retired")
-export const ab = agent("AB", () => "written")
-export const judge = agent("JUDGE", next => next === "INSTALL" ? "winner" : next ? "draftAgain" : "noWinner")
-export const install = decision("INSTALL", (_, gone) => gone ? "noLongerApplies" : "installed")
+const goesTo = ({ maybeNext }: Left, key: StepKey) => Option.contains(maybeNext, key);
+
+export const calibrate = agent("CALIBRATE", ({ maybeNext }) => (Option.isSome(maybeNext) ? "usable" : "notUsable"));
+export const classify = decision("CLASSIFY", () => "classified");
+export const draft = agent("DRAFT", (left) =>
+  goesTo(left, "CHOOSE") ? "drafted" : goesTo(left, "AB") ? "covered" : goesTo(left, "DRAFT") ? "draftAgain" : "noneApplied",
+);
+export const choose = decision("CHOOSE", () => "chosen");
+export const retire = decision("RETIRE", () => "retired");
+export const ab = agent("AB", () => "written");
+export const judge = agent("JUDGE", (left) => (goesTo(left, "INSTALL") ? "winner" : Option.isSome(left.maybeNext) ? "draftAgain" : "noWinner"));
+export const install = decision("INSTALL", ({ gone }) => (gone ? "noLongerApplies" : "installed"));
