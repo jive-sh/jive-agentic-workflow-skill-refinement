@@ -1,6 +1,7 @@
 import { SelectedWriter } from "./writer/impl";
+import { connectorWriter } from "./writer/connector";
 import { expect, test } from "bun:test";
-import { Effect, Layer, Option, Schema } from "effect";
+import { Effect, Layer, Option, Result, Schema } from "effect";
 import manifest from "../package.json";
 import { modelGroups, resources } from "./refinement";
 import { AgentRunner as Agents, TaskSchema, Workflow } from "@jive-sh/workflow-platform";
@@ -158,8 +159,87 @@ test("a long-lived machine takes every step of these workflows but those on a co
 });
 
 const CHOICE = { ...modelGroups.drafting.choices[0], connector: "Primary" };
+const SUBSCRIPTION = { provider: "agentic", type: "generative-inference", connection: "models:primary", instance: "team" };
+const GENERATED = { status: "generated", text: "answer", spend: { ...SPEND, model: CHOICE.model } };
+
+/** Call the bound runner with extra properties from an untyped caller. Only the platform supplies routing arguments. */
+const throughConnector = async (reply: unknown, binding: Agents.BoundInference["binding"] = SUBSCRIPTION) => {
+  const requests: Array<Parameters<Agents.BoundInference["resources"]["call"]>[0]> = [];
+  const transcriptNames: string[] = [];
+  const services = managedWorkerServices({
+    ...BARE_SERVICES,
+    writeTranscript: async ({ name }) => {
+      transcriptNames.push(name);
+      return { name, ref: name };
+    },
+  });
+  const selected = { ...connectorWriter(CHOICE), maybeChoice: Option.some(CHOICE), maybeConnectorBinding: Option.some(SUBSCRIPTION) };
+  const call = Effect.gen(function* () {
+    const bind = Option.getOrThrow((yield* AgentRunner).maybeForResource);
+    const runner = bind({
+      binding,
+      resource: CHOICE.resource,
+      maybeModel: Option.some(CHOICE.model),
+      resources: {
+        *call(input) {
+          requests.push(input);
+          return reply;
+        },
+      },
+    });
+    const injected = {
+      ...Agents.RUN_DEFAULTS,
+      files: [],
+      prompt: "request",
+      maybeInstructions: Option.some("instructions"),
+      model: "substitute",
+      id: "another-account",
+      connection: "different",
+      caller: { organization: "other" },
+    };
+    return yield* runner.run(injected);
+  }).pipe(Effect.provide(services), Effect.provideService(SelectedWriter, selected));
+  return { result: await Effect.runPromise(Effect.result(call)), requests, transcriptNames };
+};
+
+test("a worker cannot override the claim's model, id, connection or caller", async () => {
+  const { result, requests, transcriptNames } = await throughConnector(GENERATED);
+  expect(requests).toEqual([{ resource: CHOICE.resource, module: "inference", function: "generate", args: { system: "instructions", prompt: "request" } }]);
+  expect(Result.getOrThrow(result)).toMatchObject({ agent: CHOICE.model, output: "answer", maybeUsage: Option.none() });
+  expect(transcriptNames).toHaveLength(1);
+});
+
+test.each([
+  { ...SUBSCRIPTION, instance: "different" },
+  { ...SUBSCRIPTION, connection: "models:other" },
+  { ...SUBSCRIPTION, connection: "worker", instance: CHOICE.model },
+  { ...SUBSCRIPTION, provider: "classifier", type: "classifier" },
+])("a changed binding cannot dispatch the pinned writer on %p", async (binding) => {
+  const { result, requests, transcriptNames } = await throughConnector(GENERATED, binding);
+  expect(Result.isFailure(result)).toBe(true);
+  expect(requests).toEqual([]);
+  expect(transcriptNames).toEqual([]);
+});
+
+test.each([
+  { ...GENERATED, spend: { ...GENERATED.spend, model: "substitute" } },
+  { ...GENERATED, spend: { ...GENERATED.spend, inputTokens: -1 } },
+  { ...GENERATED, spend: { ...GENERATED.spend, costUsd: Infinity } },
+  { ...GENERATED, usage: [{ unit: "usd", provider: "fixture", value: 2, model: "substitute" }] },
+  { ...GENERATED, usage: [{ unit: "percent", provider: "fixture", value: 2, model: CHOICE.model, subscription: "private@example.test", window: "week" }] },
+  { ...GENERATED, token: "private" },
+])("an invalid generation reply is refused without writing a transcript or retrying %p", async (reply) => {
+  const { result, requests, transcriptNames } = await throughConnector(reply);
+  const failure = Option.getOrThrow(Result.getFailure(result));
+  expect(failure.message).toContain("The model connector returned an invalid reply");
+  expect(failure.message).not.toContain("private");
+  expect(requests).toHaveLength(1);
+  expect(transcriptNames).toEqual([]);
+});
+
 const selectedWriter = (maybeChoice: (typeof SelectedWriter.Service)["maybeChoice"]) => ({
   maybeChoice,
+  maybeConnectorBinding: Option.none(),
   *write() {
     const spend = { model: "fixture", inputTokens: 7, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 3, costUsd: 0.04 };
     return { text: "selected", spend, maybeUsage: Option.none() };

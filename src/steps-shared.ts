@@ -50,4 +50,4 @@ export class JevSpend {
   }
 }
 
-export type Task = Pick<StepInput<RefinementFields>, "fields" | "files" | "notes" | "maybeModelChoice">;
+export type Task = Pick<StepInput<RefinementFields>, "fields" | "files" | "notes" | "maybeModelChoice" | "resources">;

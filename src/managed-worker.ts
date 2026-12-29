@@ -1,11 +1,11 @@
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
-import { AgentRunner as Agents, computeResourcesOf, FileStore as Files, Tasks, type WorkflowGraph } from "@jive-sh/workflow-platform";
+import { AgentRunner as Agents, computeResourcesOf, FileStore as Files, Resources, Tasks, type WorkflowGraph } from "@jive-sh/workflow-platform";
 // The worker loop's own modules, not its index, whose file store needs `node:crypto`: this module is bundled into Convex
 // with the workflows, from the package's root.
 import { ConvexWorkflowPlatformClient, WORKER_FUNCTION_DEFAULTS, WorkflowPlatformClient } from "@jive-sh/workflow-platform/worker/platform-client.js";
 import { WORKER_DEFAULTS, workOnce, type WorkerOptions } from "@jive-sh/workflow-platform/worker/worker.js";
-import { Effect, Layer, Option, pipe } from "effect";
+import { Effect, Equal, Layer, Option, pipe } from "effect";
 import { type IMachineCache, JUDGE_BASELINES, RefinementMachine, type IRefinementMachine } from "./env";
 import { JevLive, type JevConfig } from "./jev/impl";
 import { findItem, type ManagedTurn, StepEnd, withoutAddressesOrCredentials } from "./managed-turn";
@@ -30,18 +30,21 @@ const functions = {
 };
 
 type BoundModel = Agents.BoundInference;
-/** Whether the claim's own model is the one the worker bound the runner to: this machine's writer, by resource and model. */
-const isGranted = ({ bound, maybeChoice }: { readonly bound: BoundModel; readonly maybeChoice: (typeof SelectedWriter.Service)["maybeChoice"] }) =>
+/** A worker instance names a model. A connector instance names the subscription the run reserved. */
+const isGranted = (bound: BoundModel, selected: typeof SelectedWriter.Service) =>
   Option.exists(
-    maybeChoice,
+    selected.maybeChoice,
     (choice) =>
-      bound.binding.connection === "worker" &&
       choice.resource === bound.resource &&
       Option.contains(bound.maybeModel, choice.model) &&
-      choice.model === bound.binding.instance,
+      bound.binding.provider === "agentic" &&
+      bound.binding.type === "generative-inference" &&
+      (bound.binding.connection === "worker"
+        ? Option.isNone(selected.maybeConnectorBinding) && choice.model === bound.binding.instance
+        : Option.exists(selected.maybeConnectorBinding, (binding) => Equal.equals(binding, bound.binding))),
   );
 
-/** The organization's agent runner on this machine's writer, which keeps each call's transcript. */
+/** Both kinds of writer use the same transcript and spend accounting. */
 const agentRunnerOn = (input: { readonly writer: MachineWriter; readonly writeTranscript: RunFiles["write"] }): Agents.IAgentRunner => {
   const machineWriter = writerOn(input.writer);
   const runner = (maybeBound: Option.Option<BoundModel>): Agents.IAgentRunner => ({
@@ -52,14 +55,26 @@ const agentRunnerOn = (input: { readonly writer: MachineWriter; readonly writeTr
       }
       const maybeSelected = yield* Effect.serviceOption(SelectedWriter);
       const maybeChoice = Option.flatMap(maybeSelected, (selected) => selected.maybeChoice);
-      if (Option.exists(maybeBound, (bound) => !isGranted({ bound, maybeChoice }))) {
+      if (
+        Option.match(maybeBound, {
+          onNone: () => Option.exists(maybeSelected, (selected) => Option.isSome(selected.maybeConnectorBinding)),
+          onSome: (bound) => !Option.exists(maybeSelected, (selected) => isGranted(bound, selected)),
+        })
+      ) {
         return yield* Effect.fail(new Agents.AgentRunFailed({ cause: "The writer does not match this worker's model grant" }));
       }
       const selected = Option.getOrElse(maybeSelected, () => machineWriter);
       const maybeInstructions = call.maybeInstructions;
       const system = Option.getOrElse(maybeInstructions, () => "");
+      const write = Effect.gen(() => selected.write({ system, prompt: call.prompt }));
       const written = yield* pipe(
-        Effect.gen(() => selected.write({ system, prompt: call.prompt })),
+        Option.match(
+          Option.filter(maybeBound, ({ binding }) => binding.connection !== "worker"),
+          {
+            onNone: () => write,
+            onSome: ({ resources }) => Effect.provideService(write, Resources.Resources, resources),
+          },
+        ),
         Effect.mapError((cause) => new Agents.AgentRunFailed({ cause })),
       );
       const transcript = yield* Effect.tryPromise({
@@ -98,9 +113,8 @@ const agentRunnerOn = (input: { readonly writer: MachineWriter; readonly writeTr
 };
 
 /**
- * The daemon resolves the organization's selected writer on this machine. The skills are no service of the machine's:
- * each step reaches the repository the organization bound through the platform's `Resources`, which the worker makes for
- * each run it claims.
+ * The daemon supplies local subscriptions. The platform gives each claimed run its own access to the skills repository
+ * and, when selected, the organization's writer.
  */
 export const managedWorkerServices = (input: {
   readonly machine: Omit<IRefinementMachine, "jevModel" | "maybeBindings" | "maybeWriters">;

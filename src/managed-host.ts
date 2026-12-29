@@ -1,5 +1,5 @@
 import { AgentRunner as Agents, OutsideServiceUnavailable } from "@jive-sh/workflow-platform";
-import { Array, Effect, Option, Schema, String as Str } from "effect";
+import { Array, Effect, Option, Record, Schema, String as Str } from "effect";
 import { RefinementMachine, findOutsideFailure, type IRefinementMachine } from "./env";
 import { CasesError, EvalCase, replayable } from "./evals/cases";
 import { AgentRunner, FileStore } from "./platform";
@@ -10,6 +10,7 @@ import { SkillFiles, type SkillFilesFailure } from "./skills/skill-text";
 import type { SelectedModel } from "@jive-sh/workflow-platform";
 import { JevSpend, type Task } from "./steps-shared";
 import { SelectedWriter } from "./writer/impl";
+import { connectorWriter } from "./writer/connector";
 import { type IMeasuredWriter, type IWriter, type MachineSubscription, WriterError } from "./writer/interface";
 
 const decodeJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
@@ -21,15 +22,17 @@ const unavailable = (reason: string) =>
   });
 
 /**
- * The subscriptions a claim's calls may use, resolved before any skill is read. The daemon owns account identity and live
- * availability. None on a machine that takes work without a model selection and offers no subscriptions of its own.
+ * Resolve a claim before reading any skill. A connector binding never falls through to a machine subscription.
  */
-export const writersForClaim = (input: {
-  readonly machine: IRefinementMachine;
-  readonly key: StepKey;
-  /** The model the organization reserved for the claim. */
-  readonly maybeChoice: Option.Option<SelectedModel>;
-}) =>
+export const writersForClaim = (
+  input: {
+    readonly machine: IRefinementMachine;
+    readonly key: StepKey;
+    /** The model the organization reserved for the claim. */
+    readonly maybeChoice: Option.Option<SelectedModel>;
+  },
+  maybeConnectorBinding: (typeof SelectedWriter.Service)["maybeConnectorBinding"] = Option.none(),
+) =>
   Effect.gen(function* () {
     const { machine, key, maybeChoice } = input;
     const { maybeBindings } = machine;
@@ -49,8 +52,24 @@ export const writersForClaim = (input: {
       return yield* Effect.fail(unavailable("The declared classifier is not bound on this worker"));
     }
     if (group.kind === "decision") {
-      if (!Option.contains(maybeJevConnector, choice.connector)) return yield* Effect.fail(unavailable("The classifier connector changed"));
+      if (Option.isSome(maybeConnectorBinding) || !Option.contains(maybeJevConnector, choice.connector))
+        return yield* Effect.fail(unavailable("The classifier connector changed"));
       return machine.maybeWriters;
+    }
+    if (Option.isSome(maybeConnectorBinding)) {
+      const binding = maybeConnectorBinding.value;
+      if (
+        binding.provider !== "agentic" ||
+        binding.type !== "generative-inference" ||
+        !binding.connection.trim() ||
+        !binding.instance.trim() ||
+        binding.instance === "*"
+      ) {
+        return yield* Effect.fail(unavailable("The selected subscription is not bound"));
+      }
+      const backend = connectorWriter(choice);
+      const pinned: WriterSelection<MachineSubscription> = { run: (use) => use(backend) };
+      return Option.some(pinned);
     }
     const selection = yield* Effect.fromOption(
       Option.flatMap(maybeBindings, (bindings) => bindings.selectionFor(choice)),
@@ -86,7 +105,10 @@ export const managedHost = (input: {
     const files = yield* SkillFiles;
     const machine = yield* RefinementMachine;
     const maybeChoice = task.maybeModelChoice;
-    const maybeWriters = yield* writersForClaim({ machine, key, maybeChoice });
+    const maybeBinding = Option.flatMap(maybeChoice, (choice) => Record.get(task.resources, choice.resource));
+    if (Option.isSome(maybeChoice) && Option.isNone(maybeBinding)) return yield* Effect.fail(unavailable("The claim has no matching resource binding"));
+    const maybeConnectorBinding = Option.filter(maybeBinding, (binding) => binding.connection !== "worker");
+    const maybeWriters = yield* writersForClaim({ machine, key, maybeChoice }, maybeConnectorBinding);
     const store = yield* FileStore;
     const maybeRunner = yield* Effect.serviceOption(AgentRunner);
     const spend = new JevSpend();
@@ -138,7 +160,7 @@ export const managedHost = (input: {
       Effect.provideService(
         Effect.gen(() => writer.write(request)),
         SelectedWriter,
-        { maybeChoice, write: (input) => backend.write(input) },
+        { maybeChoice, maybeConnectorBinding, write: (input) => backend.write(input) },
       );
     const host: RefinementHost<never, CasesError | SkillFilesFailure, unknown, MachineSubscription> = {
       join: (...parts) => parts.filter(Str.isNonEmpty).join("/"),

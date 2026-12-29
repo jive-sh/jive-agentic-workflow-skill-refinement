@@ -1,4 +1,4 @@
-import { OutsideServiceUnavailable, type SelectedModel } from "@jive-sh/workflow-platform";
+import { type AgentRunner, OutsideServiceUnavailable, type SelectedModel } from "@jive-sh/workflow-platform";
 import { Context, Effect, type Option } from "effect";
 import { WriterError, type IMeasuredWriter, type MachineWriter } from "./interface";
 
@@ -27,6 +27,10 @@ export const writerOn = (machine: MachineWriter): IMeasuredWriter => ({
  * An entire comparison or judge batch uses one subscription, and still goes through AgentRunner for transcripts and usage.
  * `maybeChoice` is the model the organization reserved for the claim.
  */
-export class SelectedWriter extends Context.Service<SelectedWriter, IMeasuredWriter & { readonly maybeChoice: Option.Option<Readonly<SelectedModel>> }>()(
-  "Refinement/SelectedWriter",
-) {}
+export class SelectedWriter extends Context.Service<
+  SelectedWriter,
+  IMeasuredWriter & {
+    readonly maybeChoice: Option.Option<Readonly<SelectedModel>>;
+    readonly maybeConnectorBinding: Option.Option<AgentRunner.BoundInference["binding"]>;
+  }
+>()("Refinement/SelectedWriter") {}

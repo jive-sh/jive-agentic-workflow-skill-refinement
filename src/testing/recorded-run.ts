@@ -6,6 +6,7 @@ import type { RefinementMachine } from "../env";
 import { skillRefinement } from "../generated/skillRefinement";
 import type { Jev } from "../jev/interface";
 import { type AgentRunner, FileStore, Tasks } from "../platform";
+import { resources } from "../refinement";
 
 /** A task as the organization keeps it between two steps: its fields as JSON, and its files' text and its notes, oldest first. */
 export const StoredTask = Schema.Struct({
@@ -71,7 +72,12 @@ export const runStoredStep = (input: {
           notes: task.notes.map((note) => ({ at: 0, workflow: skillRefinement.name, note })),
           lastFingerprint: Option.none(),
           maybeModelChoice: input.maybeModelChoice,
-          resources: {},
+          resources: Object.fromEntries(
+            Option.toArray(input.maybeModelChoice).map(({ resource, model }) => {
+              const [, { provider, type }] = Option.getOrThrow(Array.findFirst(Object.entries(resources), ([name]) => name === resource));
+              return [resource, { provider, type, connection: "worker", instance: model }] as const;
+            }),
+          ),
         }),
       ),
       Layer.merge(input.services, platformOf(task.files)),

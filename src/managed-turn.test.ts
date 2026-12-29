@@ -15,7 +15,7 @@ import { resources } from "./refinement";
 import { DEPLOYMENT, fakeDeployment, TOKEN } from "./testing/fake-deployment";
 import { REPOSITORY } from "./testing/fake-git-host";
 import { runStoredStep, stepAfter, type StoredTask, taskAfter } from "./testing/recorded-run";
-import { BARE_SERVICES, BARE_WRITER, BETTER } from "./testing/harness";
+import { BARE_SERVICES, BARE_WRITER, BETTER, fakeWrite } from "./testing/harness";
 import { choiceFor, machineOf, START, STORED_ITEMS } from "./testing/stored-items";
 import { WriterError } from "./writer/interface";
 
@@ -44,6 +44,7 @@ const turnAt = async (
   step: string,
   writingOn: (cache: IMachineCache) => Layer.Layer<AgentRunner> | Layer.Layer<AgentRunner | RefinementMachine> = () => unboundRunner,
   refused: Readonly<Record<string, string>> = {},
+  maybeGenerate: Option.Option<(args: Readonly<Record<string, unknown>>) => Promise<unknown>> = Option.none(),
 ) => {
   turns += 1;
   const { machine, task } = await itemAt(step, `${step} turn ${turns}`);
@@ -54,6 +55,8 @@ const turnAt = async (
   const bound = [
     ...offered.map(({ resource, model }) => {
       const [, declared] = Option.getOrThrow(Array.findFirst(Object.entries(resources), ([name]) => name === resource));
+      if (Option.isSome(maybeGenerate) && resource === choice.resource)
+        return [resource, { ...declared, connection: "models:private", instance: "subscription-1" }] as const;
       return [resource, { ...declared, connection: "worker", instance: model }] as const;
     }),
     // The skills repository the organization bound, on its own GitHub connection.
@@ -74,7 +77,11 @@ const turnAt = async (
   });
   // The organization's `resourceCall` passes the run's call to the connector the resource is bound to: here, the fake host.
   const deployment = fakeDeployment(Option.some(claim), {
-    maybeResourceCall: Option.some((args) => Effect.runPromise(Effect.gen(() => machine.host.resources.call(Schema.decodeUnknownSync(ResourceCall)(args))))),
+    maybeResourceCall: Option.some((args) => {
+      const call = Schema.decodeUnknownSync(ResourceCall)(args);
+      if (Option.isSome(maybeGenerate) && call.module === "inference") return maybeGenerate.value(call.args);
+      return Effect.runPromise(Effect.gen(() => machine.host.resources.call(call)));
+    }),
     refused,
   });
   const turned = await Effect.runPromise(
@@ -83,7 +90,7 @@ const turnAt = async (
       worker: "device",
       token: async () => TOKEN,
       *modelOffers() {
-        return offered.map((one) => ({ ...one, available: true }));
+        return offered.filter((one) => Option.isNone(maybeGenerate) || one.resource !== choice.resource).map((one) => ({ ...one, available: true }));
       },
       filesForRun: (run) => ({
         read: async ({ ref }) => {
@@ -151,6 +158,104 @@ const ITEM = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ item
 const tookStep = (input: { readonly step: string; readonly end: StepEnd; readonly maybeInstalledTask: Option.Option<string> }) => ({
   maybeStep: Option.some({ workflow: "skillRefinement", step: input.step, run: "run-1", maybeItem: Option.some(ITEM), end: input.end }),
   maybeInstalledTask: input.maybeInstalledTask,
+});
+
+const inferenceArgs = Schema.Struct({ model: Schema.String, system: Schema.String, prompt: Schema.String });
+const onConnector = async (step: string, generate: (args: typeof inferenceArgs.Type) => Promise<unknown>) => {
+  const transcripts: string[] = [];
+  const services = managedWorkerServices({
+    ...BARE_SERVICES,
+    writeTranscript: async ({ name, bytes }) => {
+      transcripts.push(new TextDecoder().decode(bytes));
+      return { name, ref: "recorded/" + name };
+    },
+  });
+  const writingOn = () =>
+    Layer.unwrap(
+      Effect.gen(function* () {
+        return Layer.succeed(AgentRunner, yield* AgentRunner);
+      }).pipe(Effect.provide(services)),
+    );
+  const turn = await turnAt(
+    step,
+    writingOn,
+    {},
+    Option.some((args) => generate(Schema.decodeUnknownSync(inferenceArgs, { onExcessProperty: "error" })(args))),
+  );
+  const calls = turn.deployment
+    .allSentTo("workers:resourceCall")
+    .map((sent) => Schema.decodeUnknownSync(ResourceCall)(sent))
+    .filter((call) => call.module === "inference");
+  return { ...turn, transcripts, calls };
+};
+
+test.each(["draft", "ab"])("a connector-backed %s uses the run's selected model and meters every call", async (step) => {
+  const choice = choiceFor(step);
+  const reply = fakeWrite();
+  const usage = { provider: "fixture", model: choice.model, unit: "percent", subscription: "Team", window: "Week", value: 0.2 };
+  const { deployment, calls, transcripts } = await onConnector(step, async ({ system, prompt, model }) => ({
+    status: "generated",
+    text: reply({ instructions: system, prompt }),
+    spend: { model, inputTokens: 3, cacheReadTokens: 2, cacheWriteTokens: 1, outputTokens: 4, costUsd: 0.25 },
+    usage: [usage],
+  }));
+  expect(calls.length).toBeGreaterThan(step === "ab" ? 1 : 0);
+  expect(transcripts).toHaveLength(calls.length);
+  for (const [index, call] of calls.entries()) {
+    expect(call).toEqual({
+      run: "run-1",
+      resource: choice.resource,
+      module: "inference",
+      function: "generate",
+      args: { model: choice.model, system: expect.any(String), prompt: expect.any(String) },
+    });
+    const transcript = Option.getOrThrow(Array.get(transcripts, index));
+    expect(
+      Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ instructions: Schema.String, prompt: Schema.String, reply: Schema.String })))(transcript),
+    ).toMatchObject({ instructions: expect.any(String), prompt: expect.any(String), reply: expect.any(String) });
+    expect(transcript).not.toMatch(/models:private|subscription-1|private-account/);
+  }
+  const count = calls.length;
+  expect(deployment.sentTo("workers:complete")).toMatchObject({
+    run: "run-1",
+    measurements: {
+      agent: choice.model,
+      spend: { fresh: 3 * count, cacheRead: 2 * count, cacheWrite: count, output: 4 * count, requests: count, costUsd: 0.25 * count },
+      usage: calls.map(() => usage),
+      transcripts: expect.arrayContaining([expect.objectContaining({ ref: expect.stringMatching(/^recorded\/agent-/) })]),
+    },
+  });
+});
+
+test("a lost generation response cannot trigger a second call or disclose the transport error", async () => {
+  const { deployment, calls, transcripts, turned } = await onConnector("draft", async () => {
+    throw new Error("The caller lost the connection at https://private.example.test/?secret=fixture");
+  });
+  expect(calls).toHaveLength(1);
+  expect(transcripts).toEqual([]);
+  const failed = deployment.sentTo("workers:fail");
+  expect(failed).not.toHaveProperty("outside");
+  expect(JSON.stringify({ turned, failed })).not.toMatch(/private\.example|secret=fixture/);
+  expect(deployment.allSentTo("workers:complete")).toEqual([]);
+});
+
+test.each([
+  { status: "refused", unavailable: false },
+  { status: "unavailable", unavailable: true },
+])("a connector reporting $status cannot fall back to a local writer or expose its reason", async ({ status, unavailable }) => {
+  const retryAt = 2_000_000_000_000;
+  const { deployment, calls, transcripts, turned } = await onConnector("draft", async () => ({
+    status,
+    reason: "secret@example.test /private/key",
+    ...(unavailable ? { retryAt } : {}),
+  }));
+  expect(calls).toHaveLength(1);
+  expect(transcripts).toEqual([]);
+  const failed = deployment.sentTo("workers:fail");
+  if (unavailable) expect(failed).toMatchObject({ outside: { service: "inference", retryAt } });
+  else expect(failed).not.toHaveProperty("outside");
+  expect(JSON.stringify({ turned, failed })).not.toMatch(/secret@example|private|subscription-1/);
+  expect(deployment.allSentTo("workers:complete")).toEqual([]);
 });
 
 test("a step's commit goes to the skills repository through the organization's resourceCall, as the step's run", async () => {
