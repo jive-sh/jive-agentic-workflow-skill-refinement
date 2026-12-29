@@ -155,7 +155,7 @@ it, as `<skill>: <files> files, holding the installed text at commit <commit>`. 
 record in its fields and in `installed.json`.
 
 The package runs on `@jive-sh/workflow-platform` 5 from 0.10.0 (0.9.2 and earlier on 4), built for `^5.6.0` with
-`jive-abstract-agentic-workflow` `0.12.0`. The daemon and organization must use the same published package version,
+`jive-abstract-agentic-workflow` `0.14.0`. The daemon and organization must use the same published package version,
 each on platform 5: a 5.x worker refuses a step built with 4.x. From 0.12.0 every step needs the organization's
 `skills` binding and its `workers:resourceCall`; a step of 0.12.0 can't be taken before the organization binds
 `skills`. Keep existing queues and active runs intact during migration. The package's CI compiles the diagram before
