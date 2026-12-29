@@ -1,5 +1,6 @@
-import { MAX_FIELDS_BYTES, OutsideServiceUnavailable, Resources, type SelectedModel } from "@jive-sh/workflow-platform";
+import { type AgentRunner, MAX_FIELDS_BYTES, OutsideServiceUnavailable, Resources, type SelectedModel } from "@jive-sh/workflow-platform";
 import { Effect, Option, Schema } from "effect";
+import { shaOf } from "../skills/skill-text";
 import { type MachineSubscription, WriterError } from "./interface";
 
 const count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
@@ -38,10 +39,11 @@ const decode = Schema.decodeUnknownOption(answer, { onExcessProperty: "error" })
 const invalid = () => new WriterError({ reason: "The model connector returned an invalid reply" });
 
 /** The runner supplies the run's single-resource service. Only the platform may add the selected model, account and caller. */
-export const connectorWriter = (choice: SelectedModel): MachineSubscription => ({
+export const connectorWriter = (choice: SelectedModel, binding: AgentRunner.BoundInference["binding"]): MachineSubscription => ({
   model: choice.model,
   provider: "agentic",
-  tool: JSON.stringify(["connector", choice.resource, choice.model, choice.connector]),
+  // Reuse A/B baselines only on the same subscription. Keep raw binding IDs out of saved replies.
+  tool: shaOf(JSON.stringify(["connector", choice.resource, choice.model, choice.connector, binding.connection, binding.instance])),
   *write({ system, prompt }) {
     const resources = yield* Effect.fromOption(
       yield* Effect.serviceOption(Resources.Resources),

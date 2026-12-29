@@ -67,7 +67,7 @@ export const writersForClaim = (
       ) {
         return yield* Effect.fail(unavailable("The selected subscription is not bound"));
       }
-      const backend = connectorWriter(choice);
+      const backend = connectorWriter(choice, binding);
       const pinned: WriterSelection<MachineSubscription> = { run: (use) => use(backend) };
       return Option.some(pinned);
     }

@@ -162,6 +162,14 @@ const CHOICE = { ...modelGroups.drafting.choices[0], connector: "Primary" };
 const SUBSCRIPTION = { provider: "agentic", type: "generative-inference", connection: "models:primary", instance: "team" };
 const GENERATED = { status: "generated", text: "answer", spend: { ...SPEND, model: CHOICE.model } };
 
+test("rebinding the same writer invalidates its A/B baseline without exposing a subscription ID", () => {
+  const key = connectorWriter(CHOICE, SUBSCRIPTION).tool;
+  expect(connectorWriter(CHOICE, { ...SUBSCRIPTION }).tool).toBe(key);
+  expect(connectorWriter(CHOICE, { ...SUBSCRIPTION, instance: "other" }).tool).not.toBe(key);
+  expect(connectorWriter(CHOICE, { ...SUBSCRIPTION, connection: "models:other" }).tool).not.toBe(key);
+  expect(key).not.toMatch(/models:primary|team/);
+});
+
 /** Call the bound runner with extra properties from an untyped caller. Only the platform supplies routing arguments. */
 const throughConnector = async (reply: unknown, binding: Agents.BoundInference["binding"] = SUBSCRIPTION) => {
   const requests: Array<Parameters<Agents.BoundInference["resources"]["call"]>[0]> = [];
@@ -173,7 +181,7 @@ const throughConnector = async (reply: unknown, binding: Agents.BoundInference["
       return { name, ref: name };
     },
   });
-  const selected = { ...connectorWriter(CHOICE), maybeChoice: Option.some(CHOICE), maybeConnectorBinding: Option.some(SUBSCRIPTION) };
+  const selected = { ...connectorWriter(CHOICE, SUBSCRIPTION), maybeChoice: Option.some(CHOICE), maybeConnectorBinding: Option.some(SUBSCRIPTION) };
   const call = Effect.gen(function* () {
     const bind = Option.getOrThrow((yield* AgentRunner).maybeForResource);
     const runner = bind({
