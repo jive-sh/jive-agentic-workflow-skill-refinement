@@ -4,6 +4,7 @@
  */
 import { afterAll, expect, test } from "bun:test";
 import { Array, Effect, Layer, Option, Record, Result, Schema } from "effect";
+import type { GenerationResult } from "jive-resource-provider-agentic";
 import fs from "node:fs";
 import path from "node:path";
 import { type IMachineCache, RefinementMachine } from "./env";
@@ -192,13 +193,17 @@ const onConnector = async (step: string, generate: (args: typeof inferenceArgs.T
 test.each(["draft", "ab"])("a connector-backed %s uses the run's selected model and meters every call", async (step) => {
   const choice = choiceFor(step);
   const reply = fakeWrite();
-  const usage = { provider: "fixture", model: choice.model, unit: "percent", subscription: "Team", window: "Week", value: 0.2 };
-  const { deployment, calls, transcripts } = await onConnector(step, async ({ system, prompt, model }) => ({
-    status: "generated",
-    text: reply({ instructions: system, prompt }),
-    spend: { model, inputTokens: 3, cacheReadTokens: 2, cacheWriteTokens: 1, outputTokens: 4, costUsd: 0.25 },
-    usage: [usage],
-  }));
+  const usage = { provider: "fixture", model: choice.model, unit: "percent" as const, subscription: "Team", window: "Week", value: 0.2 };
+  const { deployment, calls, transcripts } = await onConnector(
+    step,
+    async ({ system, prompt, model }) =>
+      ({
+        status: "generated",
+        text: reply({ instructions: system, prompt }),
+        spend: { model, inputTokens: 3, cacheReadTokens: 2, cacheWriteTokens: 1, outputTokens: 4, costUsd: 0.25 },
+        usage: [usage],
+      }) satisfies GenerationResult,
+  );
   expect(calls.length).toBeGreaterThan(step === "ab" ? 1 : 0);
   expect(transcripts).toHaveLength(calls.length);
   for (const [index, call] of calls.entries()) {

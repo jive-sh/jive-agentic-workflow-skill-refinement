@@ -57,11 +57,18 @@ The drafting group uses the agent budget and requires `generate` on each offered
 preservation checks and reply grading also require `classify` on `jev`. Decisions use the CPU budget and require
 only the classifier for inference. The timer needs no model.
 
-For managed execution, the daemon passes a `modelOffers` callback to [runManagedTurn](src/managed-worker.ts).
-The organization authorizes the worker and selects the first eligible choice in the declared order. The worker
-checks the returned resource, exact model and public connector name against the offer. `MachineWriter.selectionFor`
-resolves that one subscription for the claim. `JevConfig.maybeConnector` identifies the classifier binding.
-Credentials and private account paths stay on the machine. With an empty list of offers, the timer can still run.
+The organization authorizes the worker and selects the first eligible choice in the declared order. A run keeps
+that choice until it ends. The binding determines where the writer runs.
+
+- For a machine subscription, the daemon passes `modelOffers` to [runManagedTurn](src/managed-worker.ts).
+  `MachineWriter.selectionFor` resolves the selected resource, model and public connector name on that machine.
+- For an installed [generation connector](https://github.com/jive-sh/jive-resource-provider-agentic), the
+  organization checks `inference.capacity` for the bound subscription and model. The [writer](src/writer/connector.ts)
+  sends the instructions and prompt through the run’s `inference.generate` grant. The platform supplies the model
+  and subscription. A refused or failed call never switches to a machine subscription within the run.
+
+`JevConfig.maybeConnector` identifies the classifier separately. Credentials and private account paths stay with
+the machine or connector that owns them. The timer can run without a model.
 
 Each turn returns what it did ([`ManagedTurn`](src/managed-turn.ts)), so the daemon can log one line per step. A turn
 that took a step names its workflow, step and run, the feedback item its task holds (none on the timer's turn task),

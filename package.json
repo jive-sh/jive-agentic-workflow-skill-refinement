@@ -52,6 +52,7 @@
     "convex-test": "0.0.76",
     "effect": "4.1.7",
     "jive-abstract-agentic-workflow": "0.12.0",
+    "jive-resource-provider-agentic": "0.1.0",
     "typescript": "^5.9.3"
   },
   "dependencies": {
