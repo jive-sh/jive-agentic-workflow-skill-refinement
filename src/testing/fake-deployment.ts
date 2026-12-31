@@ -1,3 +1,4 @@
+import type { WorkflowBudgets } from "@jive-sh/workflow-platform/worker/platform-client.js";
 import { expect } from "bun:test";
 import { Array, Option, Record, Schema } from "effect";
 
@@ -12,19 +13,25 @@ export type ResourceCallAnswer = (args: Readonly<Record<string, unknown>>) => Pr
 
 /**
  * The organization's deployment as a worker reaches it: it gives out `maybeClaim`, as JSON, answers each resource call
- * with `maybeResourceCall` and each call to a function in `refused` with that error, and keeps every call.
+ * with `maybeResourceCall`, `budgets` with each workflow's `budgets`, and each call to a function in `refused` with that
+ * error, and keeps every call.
  */
 export const fakeDeployment = (
   maybeClaim: Option.Option<string>,
-  answering: { readonly maybeResourceCall: Option.Option<ResourceCallAnswer>; readonly refused: Readonly<Record<string, string>> } = {
+  answering: {
+    readonly maybeResourceCall: Option.Option<ResourceCallAnswer>;
+    readonly refused: Readonly<Record<string, string>>;
+    readonly budgets: WorkflowBudgets;
+  } = {
     maybeResourceCall: Option.none(),
     refused: {},
+    budgets: [],
   },
 ) => {
-  const { maybeResourceCall, refused } = answering;
+  const { maybeResourceCall, refused, budgets } = answering;
   const calls: Array<typeof Call.Type> = [];
   const answers: Readonly<Record<string, string>> = {
-    "workers:budgets": "[]",
+    "workers:budgets": JSON.stringify(budgets),
     ...Option.match(maybeClaim, { onNone: () => ({}), onSome: (claim) => ({ "workers:take": claim }) }),
   };
   const request = Object.assign(

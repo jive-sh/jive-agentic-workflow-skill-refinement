@@ -87,13 +87,45 @@ test.each([
     modelGroups: true,
     modelOffers: [{ ...offer, workflow: "skillRefinement" }],
   });
-  expect(deployment.paths()).toEqual(mismatched ? ["workers:budgets", "workers:take", "workers:fail"] : ["workers:budgets", "workers:take"]);
+  // An idle turn makes one call of the organization, its take: no budgets read before it.
+  expect(deployment.paths()).toEqual(mismatched ? ["workers:take", "workers:fail"] : ["workers:take"]);
   if (mismatched) {
     expect(deployment.sentTo("workers:fail")).toMatchObject({
       error: expect.stringContaining("bound inference resource"),
       measurements: { spend: { requests: 0 } },
     });
   }
+});
+
+test("a turn on the timer at a budget of 0 still takes with its offers, so the organization keeps its model report", async () => {
+  // Only a machine asking on the timer meets a budget of 0: the live wait leaves those steps out.
+  const offer = { ...modelGroups.drafting.choices[3], connector: "Writer", available: true };
+  const unexpected = () => {
+    throw new Error("No files may be read or written");
+  };
+  const deployment = fakeDeployment(Option.none(), {
+    maybeResourceCall: Option.none(),
+    refused: {},
+    budgets: [{ workflow: "skillRefinement", budgets: { agents: 0, cpu: 0 } }],
+  });
+  const turned = await Effect.runPromise(
+    managedWorkerTurn({
+      *modelOffers() {
+        return [offer];
+      },
+      deployment: new URL(DEPLOYMENT),
+      worker: "device",
+      token: async () => TOKEN,
+      filesForRun: () => ({ read: unexpected, write: unexpected }),
+      request: deployment.request,
+    }).pipe(Effect.provide(Layer.merge(managedWorkerServices(BARE_SERVICES), forbiddenRunner))),
+  );
+  expect(turned.maybeStep).toEqual(Option.none());
+  expect(deployment.paths()).toEqual(["workers:take"]);
+  expect(deployment.sentTo("workers:take")).toMatchObject({
+    steps: longLivedSteps(workflows),
+    modelOffers: [{ ...offer, workflow: "skillRefinement" }],
+  });
 });
 
 test("a request that would leave the deployment is refused before a token is made", async () => {

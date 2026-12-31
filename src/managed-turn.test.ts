@@ -84,6 +84,7 @@ const turnAt = async (
       return Effect.runPromise(Effect.gen(() => machine.host.resources.call(call)));
     }),
     refused,
+    budgets: [],
   });
   const turned = await Effect.runPromise(
     managedWorkerTurn({
@@ -292,7 +293,7 @@ test("a step's commit goes to the skills repository through the organization's r
 test("an installed item is reported with its record, and the turn names its step, run, item and task", async () => {
   const { turned, deployment, kept, task } = await turnAt("install");
   expect(turned).toEqual(tookStep({ step: "install", end: StepEnd.Completed({ endState: "installed" }), maybeInstalledTask: Option.some("task-1") }));
-  expect(deployment.paths().filter((called) => called !== "workers:resourceCall")).toEqual(["workers:budgets", "workers:take", "workers:complete"]);
+  expect(deployment.paths().filter((called) => called !== "workers:resourceCall")).toEqual(["workers:take", "workers:complete"]);
   expect(deployment.sentTo("workers:take")).toMatchObject({ worker: "device", leaseMs: 120_000 });
   const completed = deployment.sentTo("workers:complete");
   expect(completed).toMatchObject({ run: "run-1", workflow: "skillRefinement", endState: "installed" });
@@ -307,7 +308,7 @@ test("an installed item is reported with its record, and the turn names its step
 
 test("a step whose writer fails is reported with the reason the writer gave, and names no account of the machine", async () => {
   const { turned, deployment, kept } = await turnAt("draft", failingWriter("Primary failed to write"));
-  expect(deployment.paths().filter((called) => called !== "workers:resourceCall")).toEqual(["workers:budgets", "workers:take", "workers:fail"]);
+  expect(deployment.paths().filter((called) => called !== "workers:resourceCall")).toEqual(["workers:take", "workers:fail"]);
   expect(resourceFunctions(deployment)).toEqual(["defaultBranchHead"]);
   const failed = deployment.sentTo("workers:fail");
   const reason = "Error: the agent run failed: WriterError: Primary failed to write";

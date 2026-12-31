@@ -24,7 +24,8 @@ const functions = {
   fail: makeFunctionReference<"mutation">("workers:fail"),
   heartbeat: makeFunctionReference<"mutation">("workers:heartbeat"),
   findTasks: makeFunctionReference<"query">("workers:findTasks"),
-  maybeBudgets: Option.some(makeFunctionReference<"query">("workers:budgets")),
+  // No `budgets` read before a take: the daemon's live wait already leaves out steps with no room in their budget, and
+  // `take` checks the budget again. On the timer, a take at a budget of 0 gives nothing but still keeps the model report.
   // Each step's `Resources` calls, the skills repository's included, go to the organization as the step's run.
   maybeResourceCall: Option.some(makeFunctionReference<"action">("workers:resourceCall")),
 };
