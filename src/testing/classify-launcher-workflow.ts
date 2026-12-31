@@ -63,7 +63,7 @@ export const classifyLauncherWorkflow = (fetchArchive: typeof fetch) =>
         access: { ...Workflow.NO_ACCESS, services: [FileStore, Resources.Resources], resources: ["machines", "classifier", "skills"] },
         endStates: ["classified"],
         run: function* (task) {
-          return yield* guarded(function* () {
+          const classify = Effect.gen(function* () {
             const resources = yield* Resources.Resources;
             const denied = yield* Effect.flip(
               Effect.gen(() => resources.call({ resource: "outside-step", module: "repositories", function: "get", args: {} })),
@@ -103,6 +103,9 @@ export const classifyLauncherWorkflow = (fetchArchive: typeof fetch) =>
               }),
             );
             return pipe(Workflow.outcome("classified"), Workflow.withFields({ classified: Option.some(classified) }));
+          });
+          return yield* guarded(function* () {
+            return yield* classify;
           });
         },
       }),
