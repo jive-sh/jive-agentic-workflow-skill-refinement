@@ -84,7 +84,8 @@ test("the platform-owned launcher runs real Classify with a bound classifier and
     const takenRuns = new Map<string, string>();
     const failures: string[] = [];
     const completionErrors: string[] = [];
-    const activity = { takes: 0, completes: 0 };
+    const takeErrors: string[] = [];
+    const activity = { takes: 0, idleTakes: 0, completes: 0 };
     const organization: IWorkflowPlatformClient = {
       *budgets() {
         return Option.none();
@@ -93,12 +94,19 @@ test("the platform-owned launcher runs real Classify with a bound classifier and
         activity.takes++;
         expect(input.worker).toBe(worker);
         expect(input.steps).toEqual([{ workflow: workflow.name, step: "classify" }]);
+        const takeFailed = (stage: string, cause: unknown) => {
+          takeErrors.push(`${stage}: ${String(cause)}`);
+          return new PlatformCallFailed({ call: "take", cause });
+        };
         const maybeRaw = yield* Effect.tryPromise({
           try: () => f.take({ worker: `compute:${input.worker}`, steps: [...input.steps], leaseMs: input.leaseMs }),
-          catch: (cause) => new PlatformCallFailed({ call: "take", cause }),
+          catch: (cause) => takeFailed("component", cause),
         });
-        if (Option.isNone(maybeRaw)) return Option.none();
-        const taken = yield* Effect.mapError(decodeTaken(maybeRaw.value), (cause) => new PlatformCallFailed({ call: "take", cause }));
+        if (Option.isNone(maybeRaw)) {
+          activity.idleTakes++;
+          return Option.none();
+        }
+        const taken = yield* Effect.mapError(decodeTaken(maybeRaw.value), (cause) => takeFailed("decode", cause));
         takenRuns.set(taken.run, maybeRaw.value.run);
         activeRuns.add(taken.run);
         return Option.some({ ...taken, maybeResources: Option.some(bindings) });
@@ -182,12 +190,13 @@ test("the platform-owned launcher runs real Classify with a bound classifier and
         calls: calls.length,
         downloads: git.downloads.length,
         completionErrors,
+        takeErrors,
         failures,
       };
       throw new Error(`worker timed out: ${JSON.stringify(progress)}`);
     }
     expect(maybeRan.value).toBe(1);
-    expect(activity).toEqual({ takes: 2, completes: 1 });
+    expect(activity).toEqual({ takes: 2, idleTakes: 1, completes: 1 });
     expect(failures).toEqual([]);
     const run = Option.getOrThrow(Array.head(Array.fromIterable(takenRuns.keys())));
     expect(fileReads).toEqual([{ token: `Bearer ${fixtureToken}`, run, ref: fixtureFileRef }]);
