@@ -2,49 +2,50 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ComputeWorkerEnvironment, runComputeWorker } from "@jive-sh/workflow-platform/worker/compute-worker.js";
+import type { Id } from "@jive-sh/workflow-platform/component/_generated/dataModel.js";
 import { type IResourceCalls, type IWorkflowPlatformClient, PlatformCallFailed, TakenStep, WorkflowPlatformClient } from "@jive-sh/workflow-platform/worker/platform-client.js";
-import { Effect, Option, Predicate, Schema, pipe } from "effect";
+import { Array, Effect, Option, Predicate, Schema, pipe } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { bindings, classifyLauncherFixture, fixtureFileRef, fixtureModule, fixtureToken } from "./classify-launcher-fixture";
-import { machine, model, workflow } from "./classify-launcher-workflow";
+import { classifyLauncherWorkflow, machine, model } from "./classify-launcher-workflow";
 import { fakeGitHost } from "./fake-git-host";
 
 const item = "His words: reply before running a tool.";
 const rule = "Reply before running a tool.";
 const section = "collaboration § Replies";
-const decodeTaken = Schema.decodeUnknownEffect(Schema.OptionFromNullOr(TakenStep));
+const decodeTaken = Schema.decodeUnknownEffect(TakenStep);
 
 test("the platform-owned launcher runs real Classify with a bound classifier and Git repository", async () => {
   const repository = mkdtempSync(join(process.cwd(), ".classify-fixture-"));
-  const previousCloudUrl = process.env["CONVEX_CLOUD_URL"];
-  const fileReads: Array<{ token: string | null; run: string | null; ref: string | null }> = [];
+  const maybePreviousCloudUrl = Option.fromUndefinedOr(process.env["CONVEX_CLOUD_URL"]);
+  const fileReads: Array<{ token: string; run: string; ref: string }> = [];
   const activeRuns = new Set<string>();
-  const archiveLinks = new Map<string, string>();
   const skill = join(repository, "collaboration");
   mkdirSync(skill);
   writeFileSync(join(skill, "SKILL.md"), `## Replies\n${rule}\n`);
   const git = fakeGitHost(repository);
+  const workflow = classifyLauncherWorkflow(git.fetch);
   const site = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     fetch(request) {
       const url = new URL(request.url);
-      const archive = archiveLinks.get(url.pathname + url.search);
-      if (archive !== undefined && request.method === "GET") return git.fetch(archive);
-      if (request.method !== "GET" || url.pathname !== "/worker/files") return new Response(null, { status: 404 });
-      const token = request.headers.get("authorization");
-      const run = url.searchParams.get("run");
-      const ref = url.searchParams.get("ref");
-      fileReads.push({ token, run, ref });
-      if (token !== `Bearer ${fixtureToken}` || run === null || !activeRuns.has(run) || ref !== fixtureFileRef) {
-        return new Response(null, { status: 403 });
-      }
+      if (request.method !== "GET" || url.pathname !== "/worker/files") return new Response("", { status: 404 });
+      const maybeRead = Option.all({
+        token: Option.fromNullOr(request.headers.get("authorization")),
+        run: Option.fromNullOr(url.searchParams.get("run")),
+        ref: Option.fromNullOr(url.searchParams.get("ref")),
+      });
+      if (Option.isNone(maybeRead)) return new Response("", { status: 403 });
+      const { token, run, ref } = maybeRead.value;
+      fileReads.push(maybeRead.value);
+      if (token !== `Bearer ${fixtureToken}` || !activeRuns.has(run) || ref !== fixtureFileRef) return new Response("", { status: 403 });
       return new Response(item);
     },
   });
   try {
     process.env["CONVEX_CLOUD_URL"] = site.url.origin;
-    const f = await classifyLauncherFixture(site.url.origin);
+    const f = await classifyLauncherFixture(site.url.origin, workflow);
     for (const name of Object.keys(bindings)) {
       f.bound.delete(name);
       await f.launch();
@@ -58,8 +59,7 @@ test("the platform-owned launcher runs real Classify with a bound classifier and
 
     await f.launch();
     expect(f.created).toHaveLength(1);
-    const [launched] = f.created;
-    if (launched === undefined) throw new Error("the launcher created no worker");
+    const launched = Option.getOrThrow(Array.head(f.created));
     const worker = `${launched.pool}/${launched.name}`;
     const environment = Schema.decodeUnknownSync(ComputeWorkerEnvironment)(launched.environment);
     expect(launched).toMatchObject(machine);
@@ -76,33 +76,32 @@ test("the platform-owned launcher runs real Classify with a bound classifier and
     });
 
     const calls: Array<Parameters<IResourceCalls["call"]>[0]> = [];
-    const takenRuns = new Map<string, NonNullable<Awaited<ReturnType<typeof f.take>>>["run"]>();
+    const takenRuns = new Map<string, Id<"stepRuns">>();
     const failures: string[] = [];
     const organization: IWorkflowPlatformClient = {
       *budgets() { return Option.none(); },
       *takeNext(input) {
         expect(input.worker).toBe(worker);
         expect(input.steps).toEqual([{ workflow: workflow.name, step: "classify" }]);
-        const raw = yield* Effect.tryPromise({
+        const maybeRaw = yield* Effect.tryPromise({
           try: () => f.take({ worker: `compute:${input.worker}`, steps: [...input.steps], leaseMs: input.leaseMs }),
           catch: (cause) => new PlatformCallFailed({ call: "take", cause }),
         });
-        const maybeTaken = yield* Effect.mapError(decodeTaken(raw), (cause) => new PlatformCallFailed({ call: "take", cause }));
-        if (Option.isSome(maybeTaken) && raw !== null) {
-          takenRuns.set(maybeTaken.value.run, raw.run);
-          activeRuns.add(maybeTaken.value.run);
-        }
-        return Option.map(maybeTaken, (taken) => ({ ...taken, maybeResources: Option.some(bindings) }));
+        if (Option.isNone(maybeRaw)) return Option.none();
+        const taken = yield* Effect.mapError(decodeTaken(maybeRaw.value), (cause) => new PlatformCallFailed({ call: "take", cause }));
+        takenRuns.set(taken.run, maybeRaw.value.run);
+        activeRuns.add(taken.run);
+        return Option.some({ ...taken, maybeResources: Option.some(bindings) });
       },
       *complete(input) {
-        const run = takenRuns.get(input.run);
-        if (run === undefined || !activeRuns.has(input.run)) return yield* Effect.fail(new PlatformCallFailed({ call: "complete", cause: "no active fixture run" }));
+        const maybeRun = Option.fromUndefinedOr(takenRuns.get(input.run));
+        if (Option.isNone(maybeRun) || !activeRuns.has(input.run)) return yield* Effect.fail(new PlatformCallFailed({ call: "complete", cause: "no active fixture run" }));
         yield* Effect.tryPromise({
           try: () => f.t.mutation(f.component.worker.complete, {
-            run,
+            run: maybeRun.value,
             workflow: input.workflow,
             endState: input.endState,
-            ...(input.fields === undefined ? {} : { fields: input.fields }),
+            ...Option.match(Option.fromUndefinedOr(input.fields), { onNone: () => ({}), onSome: (fields) => ({ fields }) }),
           }),
           catch: (cause) => new PlatformCallFailed({ call: "complete", cause }),
         });
@@ -122,14 +121,7 @@ test("the platform-owned launcher runs real Classify with a bound classifier and
               return yield* Effect.fail(refusal("no bound resource for the active fixture run"));
             }
             if (input.resource === "skills" && input.module === "repositories" && ["defaultBranchHead", "archiveLink"].includes(input.function)) {
-              const reply = yield* Effect.mapError(Effect.gen(() => git.resources.call(input)), refusal);
-              if (Predicate.hasProperty(reply, "url") && typeof reply.url === "string") {
-                const original = new URL(reply.url);
-                const path = original.pathname + original.search;
-                archiveLinks.set(path, reply.url);
-                return { ...reply, url: site.url.origin + path };
-              }
-              return reply;
+              return yield* Effect.mapError(Effect.gen(() => git.resources.call(input)), refusal);
             }
             if (input.resource === "classifier" && input.module === "classifiers" && input.function === "classify") {
               const questions = input.args["questions"];
@@ -157,7 +149,7 @@ test("the platform-owned launcher runs real Classify with a bound classifier and
 
     expect(ran).toBe(1);
     expect(failures).toEqual([]);
-    const [run] = takenRuns.keys();
+    const run = Option.getOrThrow(Array.head(Array.fromIterable(takenRuns.keys())));
     expect(fileReads).toEqual([{ token: `Bearer ${fixtureToken}`, run, ref: fixtureFileRef }]);
     expect(calls.map(({ run, resource, module, function: name, args }) => ({ run, resource, module, name, fields: Object.keys(args).sort() }))).toEqual([
       { run, resource: "skills", module: "repositories", name: "defaultBranchHead", fields: [] },
@@ -166,10 +158,10 @@ test("the platform-owned launcher runs real Classify with a bound classifier and
       { run, resource: "classifier", module: "classifiers", name: "classify", fields: ["questions", "state"] },
     ]);
     expect(git.downloads).toEqual([git.head()]);
-    expect(calls[2]?.args).toMatchObject({ state: { feedback_item: item }, questions: { section: { type: "choice", criteria: { [section]: rule } } } });
-    expect(calls[3]?.args["state"]).toEqual({ feedback_item: item, the_section_now: rule });
+    expect(Option.getOrThrow(Array.get(calls, 2)).args).toMatchObject({ state: { feedback_item: item }, questions: { section: { type: "choice", criteria: { [section]: rule } } } });
+    expect(Option.getOrThrow(Array.get(calls, 3)).args["state"]).toEqual({ feedback_item: item, the_section_now: rule });
 
-    expect(await f.t.query(f.component.tasks.get, { task: f.task })).toMatchObject({
+    expect(Option.getOrThrow(Option.fromNullOr(await f.t.query(f.component.tasks.get, { task: f.task })))).toMatchObject({
       endedAs: "classified",
       fields: { classified: { skill: "collaboration", section, sectionConfidence: 1, kind: "repeat", kindConfidence: 0.8, jevModel: model } },
     });
@@ -177,8 +169,8 @@ test("the platform-owned launcher runs real Classify with a bound classifier and
     expect(f.created).toHaveLength(1);
     expect(f.removed).toEqual([worker]);
   } finally {
-    if (previousCloudUrl === undefined) delete process.env["CONVEX_CLOUD_URL"];
-    else process.env["CONVEX_CLOUD_URL"] = previousCloudUrl;
+    if (Option.isNone(maybePreviousCloudUrl)) delete process.env["CONVEX_CLOUD_URL"];
+    else process.env["CONVEX_CLOUD_URL"] = maybePreviousCloudUrl.value;
     await site.stop(true);
     rmSync(repository, { recursive: true });
   }

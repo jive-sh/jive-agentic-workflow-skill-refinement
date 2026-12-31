@@ -6,12 +6,12 @@ import schema from "@jive-sh/workflow-platform/component/schema.ts";
 import { actionGeneric, componentsGeneric, defineSchema, makeFunctionReference } from "convex/server";
 import { v, type Infer } from "convex/values";
 import { convexTest } from "convex-test";
-import { Option } from "effect";
-import { model, workflow } from "./classify-launcher-workflow";
+import { Option, Predicate } from "effect";
+import { model, workflowName, type classifyLauncherWorkflow } from "./classify-launcher-workflow";
 
 const fixturePackage = "fixture-skill-refinement";
 const pool = "fixture-pool";
-const caller = { holder: `workflow:${workflow.name}`, organization: "fixture-org" };
+const caller = { holder: `workflow:${workflowName}`, organization: "fixture-org" };
 export const fixtureModule = `${fixturePackage}/workflows`;
 export const fixtureToken = "fixture-token";
 export const fixtureFileRef = "fixture-item-ref";
@@ -48,10 +48,14 @@ const createArgs = {
   }),
 };
 
-export async function classifyLauncherFixture(siteUrl: string) {
+/** Convex's component references are proxies and reply to every generated function name. */
+const isWorkflow = (value: object): value is ComponentApi => Predicate.isNotNullish(value);
+const isCompute = (value: object): value is Pick<WorkerCapability, "workers"> => Predicate.isNotNullish(value);
+
+export async function classifyLauncherFixture(siteUrl: string, workflow: ReturnType<typeof classifyLauncherWorkflow>) {
   const components: Record<string, object> = componentsGeneric();
-  const component = components[workflow.name] as ComponentApi;
-  const { workers } = components["fakeCompute"] as { workers: WorkerCapability["workers"] };
+  const component = Option.getOrThrow(Option.filter(Option.fromUndefinedOr(components[workflow.name]), isWorkflow));
+  const { workers } = Option.getOrThrow(Option.filter(Option.fromUndefinedOr(components["fakeCompute"]), isCompute));
   const bound = new Set(Object.keys(bindings));
   const permission = { canRun: true };
   const requirementsFor = () => Object.entries(bindings).map(([name, binding]) => bound.has(name)
@@ -106,7 +110,7 @@ export async function classifyLauncherFixture(siteUrl: string) {
       getBound: actionGeneric({
         args: lookupArgs,
         handler: (_, { worker, id }) => machines.has(worker)
-          ? { status: "found", resource: { id: worker, pool: id, state: "running", exitCode: null } }
+          ? { status: "found", resource: { id: worker, pool: id, state: "running" } }
           : { status: "missing" },
       }),
       removeBound: actionGeneric({
@@ -143,8 +147,8 @@ export async function classifyLauncherFixture(siteUrl: string) {
           maybeRegistered,
           requirements: requirementsFor(),
           steps: input.steps,
-        })) return null;
-        return ctx.runMutation(component.worker.take, input);
+        })) return Option.none();
+        return Option.fromNullOr(await ctx.runMutation(component.worker.take, input));
       }),
   };
 }

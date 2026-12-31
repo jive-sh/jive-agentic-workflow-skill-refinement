@@ -1,5 +1,6 @@
 import { Resources, Workflow, type MachineSpec } from "@jive-sh/workflow-platform";
 import { Effect, Option, Record, pipe } from "effect";
+import { FetchHttpClient } from "effect/http";
 import { classifierClient } from "jive-resource-provider-classifier/client/index.ts";
 import { RefinementMachine } from "../env";
 import { answersEvery, Jev, JevError, type IJev } from "../jev/interface";
@@ -39,9 +40,10 @@ const classifierFor = (resources: Resources.IResources): IJev => ({
   },
 });
 
-export const workflow = Workflow.make({
+export const workflowName = "classifyLauncherProof";
+export const classifyLauncherWorkflow = (fetchArchive: typeof fetch) => Workflow.make({
   ...Workflow.WORKFLOW_DEFAULTS,
-  name: "classifyLauncherProof",
+  name: workflowName,
   task: refinementTask,
   endStates: ["classified"],
   budgets: { agents: 0, cpu: 1 },
@@ -69,6 +71,7 @@ export const workflow = Workflow.make({
               return yield* runtime.classify(task.fields.item);
             }),
             Effect.provide(RepositorySkillFilesLive),
+            Effect.provideService(FetchHttpClient.Fetch, fetchArchive),
             Effect.provideService(Jev, classifierFor(resources)),
             Effect.provideService(RefinementMachine, {
               jevModel: model,
