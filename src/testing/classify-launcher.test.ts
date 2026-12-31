@@ -83,11 +83,14 @@ test("the platform-owned launcher runs real Classify with a bound classifier and
     const calls: Array<Parameters<IResourceCalls["call"]>[0]> = [];
     const takenRuns = new Map<string, string>();
     const failures: string[] = [];
+    const completionErrors: string[] = [];
+    const activity = { takes: 0, completes: 0 };
     const organization: IWorkflowPlatformClient = {
       *budgets() {
         return Option.none();
       },
       *takeNext(input) {
+        activity.takes++;
         expect(input.worker).toBe(worker);
         expect(input.steps).toEqual([{ workflow: workflow.name, step: "classify" }]);
         const maybeRaw = yield* Effect.tryPromise({
@@ -101,6 +104,7 @@ test("the platform-owned launcher runs real Classify with a bound classifier and
         return Option.some({ ...taken, maybeResources: Option.some(bindings) });
       },
       *complete(input) {
+        activity.completes++;
         const maybeRun = Option.fromUndefinedOr(takenRuns.get(input.run));
         if (Option.isNone(maybeRun) || !activeRuns.has(input.run))
           return yield* Effect.fail(new PlatformCallFailed({ call: "complete", cause: "no active fixture run" }));
@@ -112,7 +116,10 @@ test("the platform-owned launcher runs real Classify with a bound classifier and
               endState: input.endState,
               ...Option.match(Option.fromUndefinedOr(input.fields), { onNone: () => ({}), onSome: (fields) => ({ fields }) }),
             }),
-          catch: (cause) => new PlatformCallFailed({ call: "complete", cause }),
+          catch: (cause) => {
+            completionErrors.push(String(cause));
+            return new PlatformCallFailed({ call: "complete", cause });
+          },
         });
         activeRuns.delete(input.run);
       },
@@ -169,7 +176,14 @@ test("the platform-owned launcher runs real Classify with a bound classifier and
     );
 
     if (Option.isNone(maybeRan)) {
-      throw new Error(`worker timed out after ${fileReads.length} file reads, ${calls.length} resource calls and ${git.downloads.length} archive downloads`);
+      throw new Error(`worker timed out: ${JSON.stringify({
+        ...activity,
+        fileReads: fileReads.length,
+        calls: calls.length,
+        downloads: git.downloads.length,
+        completionErrors,
+        failures,
+      })}`);
     }
     expect(maybeRan.value).toBe(1);
     expect(failures).toEqual([]);
