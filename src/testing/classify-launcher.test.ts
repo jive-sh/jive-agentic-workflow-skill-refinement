@@ -99,7 +99,7 @@ test("the platform-owned launcher runs real Classify with a bound classifier and
           return new PlatformCallFailed({ call: "take", cause });
         };
         const maybeRaw = yield* Effect.tryPromise({
-          try: () => f.take({ worker: `compute:${input.worker}`, steps: [...input.steps], leaseMs: input.leaseMs }),
+          try: async () => Option.fromNullishOr(await f.take({ worker: `compute:${input.worker}`, steps: [...input.steps], leaseMs: input.leaseMs })),
           catch: (cause) => takeFailed("component", cause),
         });
         if (Option.isNone(maybeRaw)) {
