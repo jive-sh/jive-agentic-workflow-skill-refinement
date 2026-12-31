@@ -164,7 +164,7 @@ export async function classifyLauncherFixture(siteUrl: string, workflow: ReturnT
           }))
         )
           return Option.none();
-        return Option.fromNullOr(await ctx.runMutation(component.worker.take, input));
+        return Option.fromNullishOr(await ctx.runMutation(component.worker.take, input));
       }),
   };
 }

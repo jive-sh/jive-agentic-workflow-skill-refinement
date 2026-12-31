@@ -176,16 +176,18 @@ test("the platform-owned launcher runs real Classify with a bound classifier and
     );
 
     if (Option.isNone(maybeRan)) {
-      throw new Error(`worker timed out: ${JSON.stringify({
+      const progress = {
         ...activity,
         fileReads: fileReads.length,
         calls: calls.length,
         downloads: git.downloads.length,
         completionErrors,
         failures,
-      })}`);
+      };
+      throw new Error(`worker timed out: ${JSON.stringify(progress)}`);
     }
     expect(maybeRan.value).toBe(1);
+    expect(activity).toEqual({ takes: 2, completes: 1 });
     expect(failures).toEqual([]);
     const run = Option.getOrThrow(Array.head(Array.fromIterable(takenRuns.keys())));
     expect(fileReads).toEqual([{ token: `Bearer ${fixtureToken}`, run, ref: fixtureFileRef }]);
