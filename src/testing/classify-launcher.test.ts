@@ -2,8 +2,13 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ComputeWorkerEnvironment, runComputeWorker } from "@jive-sh/workflow-platform/worker/compute-worker.js";
-import type { Id } from "@jive-sh/workflow-platform/component/_generated/dataModel.js";
-import { type IResourceCalls, type IWorkflowPlatformClient, PlatformCallFailed, TakenStep, WorkflowPlatformClient } from "@jive-sh/workflow-platform/worker/platform-client.js";
+import {
+  type IResourceCalls,
+  type IWorkflowPlatformClient,
+  PlatformCallFailed,
+  TakenStep,
+  WorkflowPlatformClient,
+} from "@jive-sh/workflow-platform/worker/platform-client.js";
 import { Array, Effect, Option, Predicate, Schema, pipe } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { bindings, classifyLauncherFixture, fixtureFileRef, fixtureModule, fixtureToken } from "./classify-launcher-fixture";
@@ -76,10 +81,12 @@ test("the platform-owned launcher runs real Classify with a bound classifier and
     });
 
     const calls: Array<Parameters<IResourceCalls["call"]>[0]> = [];
-    const takenRuns = new Map<string, Id<"stepRuns">>();
+    const takenRuns = new Map<string, string>();
     const failures: string[] = [];
     const organization: IWorkflowPlatformClient = {
-      *budgets() { return Option.none(); },
+      *budgets() {
+        return Option.none();
+      },
       *takeNext(input) {
         expect(input.worker).toBe(worker);
         expect(input.steps).toEqual([{ workflow: workflow.name, step: "classify" }]);
@@ -95,22 +102,28 @@ test("the platform-owned launcher runs real Classify with a bound classifier and
       },
       *complete(input) {
         const maybeRun = Option.fromUndefinedOr(takenRuns.get(input.run));
-        if (Option.isNone(maybeRun) || !activeRuns.has(input.run)) return yield* Effect.fail(new PlatformCallFailed({ call: "complete", cause: "no active fixture run" }));
+        if (Option.isNone(maybeRun) || !activeRuns.has(input.run))
+          return yield* Effect.fail(new PlatformCallFailed({ call: "complete", cause: "no active fixture run" }));
         yield* Effect.tryPromise({
-          try: () => f.t.mutation(f.component.worker.complete, {
-            run: maybeRun.value,
-            workflow: input.workflow,
-            endState: input.endState,
-            ...Option.match(Option.fromUndefinedOr(input.fields), { onNone: () => ({}), onSome: (fields) => ({ fields }) }),
-          }),
+          try: () =>
+            f.t.mutation(f.component.worker.complete, {
+              run: maybeRun.value,
+              workflow: input.workflow,
+              endState: input.endState,
+              ...Option.match(Option.fromUndefinedOr(input.fields), { onNone: () => ({}), onSome: (fields) => ({ fields }) }),
+            }),
           catch: (cause) => new PlatformCallFailed({ call: "complete", cause }),
         });
         activeRuns.delete(input.run);
       },
-      *fail(input) { failures.push(input.error); },
+      *fail(input) {
+        failures.push(input.error);
+      },
       *heartbeat() {},
       heartbeatTarget: Option.none,
-      *findTasks() { return []; },
+      *findTasks() {
+        return [];
+      },
       commentCalls: Option.none,
       resourceCalls() {
         return Option.some({
@@ -121,7 +134,10 @@ test("the platform-owned launcher runs real Classify with a bound classifier and
               return yield* Effect.fail(refusal("no bound resource for the active fixture run"));
             }
             if (input.resource === "skills" && input.module === "repositories" && ["defaultBranchHead", "archiveLink"].includes(input.function)) {
-              return yield* Effect.mapError(Effect.gen(() => git.resources.call(input)), refusal);
+              return yield* Effect.mapError(
+                Effect.gen(() => git.resources.call(input)),
+                refusal,
+              );
             }
             if (input.resource === "classifier" && input.module === "classifiers" && input.function === "classify") {
               const questions = input.args["questions"];
@@ -135,19 +151,27 @@ test("the platform-owned launcher runs real Classify with a bound classifier and
         });
       },
     };
-    const ran = await Effect.runPromise(pipe(
-      Effect.gen(() => runComputeWorker({
-        environment,
-        importWorkflowModule: async (specifier) => {
-          expect(specifier).toBe(fixtureModule);
-          return { workflow };
-        },
-      })),
-      Effect.provideService(WorkflowPlatformClient, organization),
-      Effect.provide(FetchHttpClient.layer),
-    ));
+    const maybeRan = await Effect.runPromise(
+      pipe(
+        Effect.gen(() =>
+          runComputeWorker({
+            environment,
+            importWorkflowModule: async (specifier) => {
+              expect(specifier).toBe(fixtureModule);
+              return { workflow };
+            },
+          }),
+        ),
+        Effect.provideService(WorkflowPlatformClient, organization),
+        Effect.provide(FetchHttpClient.layer),
+        Effect.timeoutOption("3 seconds"),
+      ),
+    );
 
-    expect(ran).toBe(1);
+    if (Option.isNone(maybeRan)) {
+      throw new Error(`worker timed out after ${fileReads.length} file reads, ${calls.length} resource calls and ${git.downloads.length} archive downloads`);
+    }
+    expect(maybeRan.value).toBe(1);
     expect(failures).toEqual([]);
     const run = Option.getOrThrow(Array.head(Array.fromIterable(takenRuns.keys())));
     expect(fileReads).toEqual([{ token: `Bearer ${fixtureToken}`, run, ref: fixtureFileRef }]);
@@ -158,7 +182,10 @@ test("the platform-owned launcher runs real Classify with a bound classifier and
       { run, resource: "classifier", module: "classifiers", name: "classify", fields: ["questions", "state"] },
     ]);
     expect(git.downloads).toEqual([git.head()]);
-    expect(Option.getOrThrow(Array.get(calls, 2)).args).toMatchObject({ state: { feedback_item: item }, questions: { section: { type: "choice", criteria: { [section]: rule } } } });
+    expect(Option.getOrThrow(Array.get(calls, 2)).args).toMatchObject({
+      state: { feedback_item: item },
+      questions: { section: { type: "choice", criteria: { [section]: rule } } },
+    });
     expect(Option.getOrThrow(Array.get(calls, 3)).args["state"]).toEqual({ feedback_item: item, the_section_now: rule });
 
     expect(Option.getOrThrow(Option.fromNullOr(await f.t.query(f.component.tasks.get, { task: f.task })))).toMatchObject({

@@ -58,10 +58,10 @@ export async function classifyLauncherFixture(siteUrl: string, workflow: ReturnT
   const { workers } = Option.getOrThrow(Option.filter(Option.fromUndefinedOr(components["fakeCompute"]), isCompute));
   const bound = new Set(Object.keys(bindings));
   const permission = { canRun: true };
-  const requirementsFor = () => Object.entries(bindings).map(([name, binding]) => bound.has(name)
-    ? { name, status: "bound" as const, binding }
-    : { name, status: "unbound" as const, reason: "fixture binding withheld" },
-  );
+  const requirementsFor = () =>
+    Object.entries(bindings).map(([name, binding]) =>
+      bound.has(name) ? { name, status: "bound" as const, binding } : { name, status: "unbound" as const, reason: "fixture binding withheld" },
+    );
   const launcher = computeLauncherFunctions({
     module: "launcher",
     organization: caller.organization,
@@ -75,9 +75,17 @@ export async function classifyLauncherFixture(siteUrl: string, workflow: ReturnT
       findAvailableModel: async () => Option.none(),
       modelChoiceAvailable: async () => false,
       findWorkerCapability: async (_, request) => {
-        if (request.workflow !== workflow.name || request.step !== "classify" || request.resource !== "machines"
-          || request.permission !== "run" || request.binding.connection !== bindings.machines.connection
-          || request.binding.instance !== bindings.machines.instance || !bound.has("machines") || !permission.canRun) return Option.none();
+        if (
+          request.workflow !== workflow.name ||
+          request.step !== "classify" ||
+          request.resource !== "machines" ||
+          request.permission !== "run" ||
+          request.binding.connection !== bindings.machines.connection ||
+          request.binding.instance !== bindings.machines.instance ||
+          !bound.has("machines") ||
+          !permission.canRun
+        )
+          return Option.none();
         return Option.some({ caller, workers });
       },
     },
@@ -109,9 +117,8 @@ export async function classifyLauncherFixture(siteUrl: string, workflow: ReturnT
       }),
       getBound: actionGeneric({
         args: lookupArgs,
-        handler: (_, { worker, id }) => machines.has(worker)
-          ? { status: "found", resource: { id: worker, pool: id, state: "running" } }
-          : { status: "missing" },
+        handler: (_, { worker, id }) =>
+          machines.has(worker) ? { status: "found", resource: { id: worker, pool: id, state: "running" } } : { status: "missing" },
       }),
       removeBound: actionGeneric({
         args: lookupArgs,
@@ -131,7 +138,13 @@ export async function classifyLauncherFixture(siteUrl: string, workflow: ReturnT
     files: [{ name: "item.md", ref: fixtureFileRef }],
   });
   return {
-    t, component, task, bound, permission, created, removed,
+    t,
+    component,
+    task,
+    bound,
+    permission,
+    created,
+    removed,
     async launch() {
       await t.action(makeFunctionReference<"action">("launcher:launch"), {});
       await t.finishAllScheduledFunctions(() => {});
@@ -139,15 +152,18 @@ export async function classifyLauncherFixture(siteUrl: string, workflow: ReturnT
     take: (input: { worker: string; steps: Array<{ workflow: string; step: string }>; leaseMs: number }) =>
       t.run(async (ctx) => {
         const maybeRegistered = Option.fromNullOr(await ctx.runQuery(component.workflows.get, { workflow: workflow.name }));
-        if (!await computeTakeAllowed({
-          db: ctx.db,
-          device: input.worker,
-          definition: workflow,
-          maybeWorkerScopedPool: Option.some(pool),
-          maybeRegistered,
-          requirements: requirementsFor(),
-          steps: input.steps,
-        })) return Option.none();
+        if (
+          !(await computeTakeAllowed({
+            db: ctx.db,
+            device: input.worker,
+            definition: workflow,
+            maybeWorkerScopedPool: Option.some(pool),
+            maybeRegistered,
+            requirements: requirementsFor(),
+            steps: input.steps,
+          }))
+        )
+          return Option.none();
         return Option.fromNullOr(await ctx.runMutation(component.worker.take, input));
       }),
   };
