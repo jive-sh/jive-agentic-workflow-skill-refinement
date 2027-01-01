@@ -146,12 +146,16 @@ export const classifierCall = (jev: IJev, other: Resources.IResources): Resource
       });
       return { ...question, criteria };
     });
-    const reply = yield* Effect.mapError(Effect.gen(() => jev.ask({ state, questions: asked })), failed);
+    const classify = Effect.gen(() => jev.ask({ state, questions: asked }));
+    const reply = yield* Effect.mapError(classify, failed);
     const answers = Record.map(reply.answers, (answer, key) => {
       const question = Option.getOrThrow(Record.get(asked, key));
       if (typeof answer === "number" || question.type === "noul") return answer;
       const identifiers = Option.getOrThrow(Option.fromUndefinedOr(ids.get(key)));
-      const id = (label: string) => Option.getOrElse(Option.fromUndefinedOr(identifiers.get(label)), () => label);
+      const id = (label: string) => {
+        const maybeId = Option.fromUndefinedOr(identifiers.get(label));
+        return Option.getOrElse(maybeId, () => label);
+      };
       const probabilities = Record.map(question.criteria, (_instructions, label) => {
         const maybeProbability = Record.get(answer.probabilities, label);
         return Option.getOrElse(maybeProbability, () => 0);
