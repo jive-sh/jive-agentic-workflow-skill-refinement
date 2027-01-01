@@ -124,14 +124,16 @@ const ClassificationInput = Schema.Struct({
 const criterion = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Tuple([Schema.String, Schema.String])));
 
 /** The fake classifier answers on the same resource and with the same reply shape as the connector. */
-export const classifierCall = (jev: IJev, other: Resources.IResources): Resources.IResources["call"] =>
-  function* (input) {
+export const classifierCall = (jev: IJev, other: Resources.IResources): Resources.IResources["call"] => {
+  return function* (input) {
     if (input.resource !== modelGroups.checking.choices[0].resource) return yield* other.call(input);
-    const failed = (cause: unknown) => new Resources.ResourceCallFailed({ resource: input.resource, call: `${input.module}.${input.function}`, cause });
+    const call = `${input.module}.${input.function}`;
+    const failed = (cause: unknown) => new Resources.ResourceCallFailed({ resource: input.resource, call, cause });
     if (input.module !== "classifiers" || input.function !== "classify") {
       return yield* Effect.fail(failed("unexpected classifier operation"));
     }
-    const { state, questions } = yield* Effect.mapError(Schema.decodeUnknownEffect(ClassificationInput, { onExcessProperty: "error" })(input.args), failed);
+    const decode = Schema.decodeUnknownEffect(ClassificationInput, { onExcessProperty: "error" });
+    const { state, questions } = yield* Effect.mapError(decode(input.args), failed);
     // The stored runs hash the questions as the workflow asked them, before transport.
     const ids = new Map<string, Map<string, string>>();
     const asked = Record.map(questions, (question, key): JevQuestion => {
@@ -157,6 +159,7 @@ export const classifierCall = (jev: IJev, other: Resources.IResources): Resource
     });
     return { ...reply, status: "classified", answers };
   };
+};
 
 /** A Jev whose yes-or-no answers are what `change` makes of `jev`'s, given the question's key and the state asked about, as JSON. */
 export const answering = (jev: IJev, change: (asked: { readonly key: string; readonly state: string; readonly answer: number }) => number): IJev => ({
