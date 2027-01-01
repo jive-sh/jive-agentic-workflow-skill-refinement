@@ -17,10 +17,9 @@ export interface IMachineCache {
   write(input: { readonly key: string; readonly text: string }): Effect.fn.Return<void>;
 }
 
-/** What a managed claim resolves its model to: the machine's subscriptions by their public names, and its classifier's. */
+/** What a managed claim resolves its model to: the machine's subscriptions by their public names. */
 export interface MachineBindings {
   readonly selectionFor: MachineWriter["selectionFor"];
-  readonly maybeJevConnector: Option.Option<string>;
 }
 
 type Grades = ReadonlyArray<{ readonly case: string; readonly pass: boolean }>;

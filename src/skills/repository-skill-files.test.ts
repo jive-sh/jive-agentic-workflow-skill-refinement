@@ -177,40 +177,35 @@ test("the credential beside the skills is never read, listed, kept or written, w
   expect(CREDENTIAL_PATHS.has(CREDENTIAL)).toBe(true);
 });
 
-/** One change of `bytes` bytes of content, which base64 makes a third larger in the call's arguments. */
-const ofBytes = (bytes: number): ReadonlyArray<FileChange> => [{ path: `${SKILL}/examples/large.md`, maybeText: Option.some("h".repeat(bytes)) }];
-
-test("a commit whose arguments are over the organization's cap is refused whole before it is sent, naming their size", async () => {
+test("a commit over the organization's cap is sent once, and fails with the organization's refusal, as no outside failure", async () => {
   const f = fixture("over-the-cap");
+  const before = f.host.head();
+  // Base64 makes the file's text a third larger in the call's arguments.
+  const changes: ReadonlyArray<FileChange> = [{ path: `${SKILL}/examples/large.md`, maybeText: Option.some("h".repeat(MAX_FIELDS_BYTES)) }];
   const result = await withRepository(f, function* (repository) {
-    return yield* repository.commit({ on: yield* repository.tree(), title: "Too much", changes: ofBytes(160_000) });
+    return yield* repository.commit({ on: yield* repository.tree(), title: "Too much", changes });
   });
   expect(Result.isFailure(result) && result.failure).toMatchObject({
     _tag: "SkillFilesError",
-    reason: expect.stringMatching(/^the commit's arguments are 213\d{3} bytes, over the 200000 the organization takes in one resource call$/),
+    reason: expect.stringMatching(/^Too much could not be committed: .* was refused \(WorkerRequestTooLarge\): the call's arguments is too large$/),
   });
-  expect(f.host.calls.filter((call) => call.startsWith("commitSource"))).toEqual([]);
-  expect(MAX_FIELDS_BYTES).toBe(200_000);
+  expect(commits(f)).toEqual(["commitSource Too much"]);
+  expect(f.host.head()).toBe(before);
 });
 
-test("the cap counts what the organization counts: arguments of exactly 200,000 bytes are sent, one byte more is not", async () => {
-  const f = fixture("at-the-cap");
-  // Each commit names a file of the same length on a head of the same length, so only the title changes its size.
-  const commit = (input: { readonly file: string; readonly title: string }) =>
-    withRepository(f, function* (repository) {
-      const changes = [{ path: `${SKILL}/examples/${input.file}`, maybeText: Option.some("h".repeat(149_000)) }];
-      return yield* repository.commit({ on: yield* repository.tree(), title: input.title, changes });
-    });
-  expect(Result.isSuccess(await commit({ file: "a.md", title: "t" }))).toBe(true);
-  const probe = Option.getOrThrow(Option.fromUndefinedOr(f.host.argumentBytes.at(-1)));
-  const title = "t".repeat(1 + MAX_FIELDS_BYTES - probe);
-  expect(Result.isSuccess(await commit({ file: "b.md", title }))).toBe(true);
-  expect(Option.fromUndefinedOr(f.host.argumentBytes.at(-1))).toEqual(Option.some(MAX_FIELDS_BYTES));
-  const over = await commit({ file: "c.md", title: `${title}t` });
-  expect(Result.isFailure(over) && over.failure.reason).toBe(
-    `the commit's arguments are ${MAX_FIELDS_BYTES + 1} bytes, over the ${MAX_FIELDS_BYTES} the organization takes in one resource call`,
-  );
-  expect(f.host.argumentBytes).toHaveLength(2);
+test("a commit to a repository the organization can't reach is an outside failure, and nothing is committed", async () => {
+  const f = fixture("unreachable");
+  const before = f.host.head();
+  const result = await withRepository(f, function* (repository) {
+    const on = yield* repository.tree();
+    f.host.goDown();
+    return yield* repository.commit({ on, title: "While down", changes: [{ path: `${SKILL}/examples/x.md`, maybeText: Option.some("x") }] });
+  });
+  expect(Result.isFailure(result) && result.failure).toMatchObject({
+    _tag: "SkillFilesUnavailable",
+    reason: expect.stringContaining("the organization's server is unreachable"),
+  });
+  expect(f.host.head()).toBe(before);
 });
 
 test("a commit the host refuses as over its own limits fails with the host's reason, and nothing is committed", async () => {
@@ -460,14 +455,14 @@ test.each([
 
 const LISTED = { ...change, created: [], examples: [] };
 
-test("a deleted skill's history that would take the commit over the cap refuses the install whole, naming the size", async () => {
+test("a deleted skill's history that takes the commit over the cap fails the install whole with the organization's refusal", async () => {
   const f = withMoreSkills("carried-too-large");
   f.host.edit("old/history.md", "q".repeat(160_000));
+  const before = f.host.head();
   const result = await run(f, (files) => files.install(change));
-  expect(Result.isFailure(result) && result.failure.reason).toMatch(
-    /^the commit's arguments are \d+ bytes, over the 200000 the organization takes in one resource call$/,
-  );
-  expect(commits(f)).toEqual([]);
+  expect(Result.isFailure(result) && result.failure.reason).toMatch(/ was refused \(WorkerRequestTooLarge\): the call's arguments is too large$/);
+  expect(commits(f)).toHaveLength(1);
+  expect(f.host.head()).toBe(before);
   expect(f.host.holds("old/SKILL.md")).toBe(true);
 });
 
@@ -628,13 +623,13 @@ test("a branch that moves before each of three tries leaves the section unwritte
   expect(commits(f)).toHaveLength(3);
 });
 
-test("a call the organization refuses fails with the organization's words, as an outside failure", async () => {
+test("a call the organization refuses fails with the organization's words, as no outside failure", async () => {
   const f = fixture("refused-call");
-  f.host.refuseEveryCall("outside this resource binding");
+  f.host.refuseEveryCall({ tag: "OutsideStepAccess", message: "step classify does not list the resource skills in its access" });
   const result = await run(f, (files) => files.texts());
   expect(Result.isFailure(result) && result.failure).toMatchObject({
-    _tag: "SkillFilesUnavailable",
-    reason: expect.stringContaining("outside this resource binding"),
+    _tag: "SkillFilesError",
+    reason: expect.stringContaining("was refused (OutsideStepAccess): step classify does not list the resource skills in its access"),
   });
 });
 

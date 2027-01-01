@@ -43,6 +43,10 @@ Import `skillRefinement` from `jive-agentic-workflow-skill-refinement/workflows`
 one shared failure edge. The managed scheduler handles the timer separately. An organization can import just the
 workflow names from `jive-agentic-workflow-skill-refinement/workflow-names` during component registration.
 
+In the daemon, import `runManagedTurn` from [`jive-agentic-workflow-skill-refinement/managed-worker.ts`](managed-worker.ts).
+This entry point also exports `managedWorkerTurn` and `managedWorkerServices`. The package root exports
+`refinement` for SQLite and `retraction` for the organization without bringing the worker loop into Convex.
+
 ## Model selection
 
 The [model groups](src/refinement/models.ts) declare logical resources and exact models in priority order.
@@ -67,8 +71,12 @@ that choice until it ends. The binding determines where the writer runs.
   sends the instructions and prompt through the run’s `inference.generate` grant. The platform supplies the model
   and subscription. A refused or failed call never switches to a machine subscription within the run.
 
-`JevConfig.maybeConnector` identifies the classifier separately. Credentials and private account paths stay with
-the machine or connector that owns them. The timer can run without a model.
+The organization binds `jev` to a classifier connector for `jev-latest` with permission to `classify`. Steps send
+their questions through the run’s [classifier grant](src/jev/impl.ts). The connector holds the credential and
+contacts the classifier. A missing or mismatched grant stops the claim before classification.
+
+Calibrate, Draft and Judge use Jev and a writer. The writer may be a machine's own subscription or the organization's;
+Jev is always the organization's. Workflow Platform allows that mix from 8.4.0, on the server and on the worker.
 
 Each turn returns what it did ([`ManagedTurn`](src/managed-turn.ts)), so the daemon can log one line per step. A turn
 that took a step names its workflow, step and run, the feedback item its task holds (none on the timer's turn task),
@@ -80,7 +88,8 @@ Every comparison uses one writer for the current text and all candidates. The wo
 reported spend through `AgentRunner`. A writer can supply measured subscription usage (`maybeUsage`) independently of
 token cost.
 If a binding disappears or a service is unavailable, `OutsideServiceUnavailable` preserves the item's queue
-position without consuming a try. The platform waits for the reported reset or applies its own backoff. A new
+position without consuming a try. Explicit writer billing refusals use the same wait with a public reason.
+The platform waits for the reported reset or applies its own backoff. A new
 claim can select another eligible writer. An item's own failures count toward the [retry limit](src/steps-shared.ts). A
 writer's failure is recorded on the task with the reason the machine gives, which must name no account and no folder.
 The shared input fingerprint excludes machine-specific writer order so moving between workers cannot trigger a retry.
@@ -123,17 +132,24 @@ step that places N cases makes N commits and N + 2 resource calls, or N + 3 when
 - Skill refinement › Install commits the whole change on the commit the run read. On `conflict` nothing is written,
   and Install reads the head again and rebuilds the change on it, up to three times.
 
-A call that fails reaches a step as the platform's `ResourceCallFailed`, whether the organization refused it or
-couldn't be reached, so a step takes either as an outside failure and tries again later. The failure's reason carries
-what failed in the failing side's own words.
+A call fails in one of two ways (`@jive-sh/workflow-platform` 6.11.0 and later):
 
-A commit's call carries at most `MAX_FIELDS_BYTES` (200,000) bytes of arguments, as JSON in UTF-8: the organization's
-cap on a resource call ([`workers:resourceCall`](https://github.com/jive-sh/workflow-platform/blob/89711b5c5c5720710882b16f0aa4a721d623f999/src/worker-access/functions.ts#L226)),
-read from `@jive-sh/workflow-platform`. The workflow measures each commit's arguments before sending them, since the
-organization answers an over-cap call by throwing, which a step can't tell from an organization it can't reach. A change over the cap is refused whole, with
-its size in the reason, and never split into several commits. The connector keeps its own limits on a commit (the
-GitHub connector's: 32 changes and 1,000,000 base64 characters) and refuses a commit over them with its reason, which
-fails the item.
+- `ResourceCallFailed`: the call got no answer, because the organization couldn't be reached, or its server or the
+  connector failed (a network failure, a 5xx, a 429, or an error the connector throws). Every call takes it as an
+  outside failure (`OutsideServiceUnavailable`): the skills repository's, the writer's (`inference`) and Jev's
+  (`jev`). The item waits without consuming a try and the call is sent again later; the writer's and Jev's reasons
+  name no transport error. The platform waits a minute after the first such failure in a row, doubling up to 30
+  minutes, so a connector that throws on the same request every time keeps its item waiting, tried every 30 minutes,
+  until the connector is fixed or the item is withdrawn.
+- `ResourceCallRefused`: the worker or the organization's server refused the call for what it asks, and refuses it
+  again however often it is sent. The run fails with the refusal's words, which counts toward the
+  [retry limit](src/steps-shared.ts), and is never waited on as an outage. The organization refuses a call whose
+  arguments are over its cap (`MAX_FIELDS_BYTES`, 200,000 bytes of JSON) as `WorkerRequestTooLarge`, so a commit or a
+  model request over the cap is sent as it is and fails with that refusal; the workflow measures nothing before
+  sending. A change is never split into several commits.
+
+The connector keeps its own limits on a commit (the GitHub connector's: 32 changes and 1,000,000 base64 characters)
+and refuses a commit over them with its reason, which fails the item.
 
 Install writes the item's history entry as a file of its own, `<primary skill>/history/<feedback item>.md`, and never
 reads or writes a skill's `history.md`, which stays as the history up to now. A skill's history is therefore its
@@ -154,9 +170,9 @@ skill it wrote is then read again at the head, and the installed record's `syncL
 it, as `<skill>: <files> files, holding the installed text at commit <commit>`. The task keeps the installation
 record in its fields and in `installed.json`.
 
-The package runs on `@jive-sh/workflow-platform` 5 from 0.10.0 (0.9.2 and earlier on 4), built for `^5.6.0` with
-`jive-abstract-agentic-workflow` `0.14.0`. The daemon and organization must use the same published package version,
-each on platform 5: a 5.x worker refuses a step built with 4.x. From 0.12.0 every step needs the organization's
+The package runs on `@jive-sh/workflow-platform` `^8.4.0`, built and tested on 8.4.0 with
+`jive-abstract-agentic-workflow` `0.14.0`. Earlier releases ran on platform 5 (0.10.0 to 0.13.2) and 4 (0.9.2 and
+earlier). The daemon and organization must use the same published package version, each on a platform in that range. From 0.12.0 every step needs the organization's
 `skills` binding and its `workers:resourceCall`; a step of 0.12.0 can't be taken before the organization binds
 `skills`. Keep existing queues and active runs intact during migration. The package's CI compiles the diagram before
 the audit: the type check, the tests, the shared lint, which bans `null` and `undefined`, and the format check. The

@@ -2,7 +2,7 @@
   "$schema": "./package.schema.json",
   "name": "jive-agentic-workflow-skill-refinement",
   "description": "The skill refinement workflow: one feedback item becomes a tested change to the synced skills.",
-  "version": "0.13.2",
+  "version": "0.14.0",
   "license": "MIT",
   "type": "module",
   "scripts": {
@@ -21,24 +21,26 @@
   "jive": {
     "library": {
       "daemons": [],
-      "copy": ["README.md"]
+      "copy": ["README.md", "managed-worker.ts"]
     }
   },
   "peerDependencies": {
-    "@jive-sh/workflow-platform": "^5.6.0",
+    "@jive-sh/workflow-platform": "^8.4.0",
     "effect": "^4.1.7"
   },
   "devDependencies": {
-    "@jive-sh/workflow-platform": "5.6.2",
+    "@jive-sh/workflow-platform": "8.4.0",
     "@types/bun": "^1.4.5",
     "convex": "^1.51.0",
     "convex-test": "0.0.76",
     "effect": "4.1.7",
+    "esbuild": "0.27.0",
     "jive-abstract-agentic-workflow": "0.14.0",
     "jive-resource-provider-agentic": "0.1.0",
     "typescript": "^5.9.3"
   },
   "dependencies": {
+    "jive-resource-provider-classifier": "0.3.0",
     "jive-resource-provider-git-host": "0.3.0"
   }
 }

@@ -6,10 +6,10 @@
  * it never replaces a change to a file it writes and never fails over a commit to other files. The credential beside the
  * skills on a machine is never part of the repository: no read answers it and no write names it.
  */
-import { MAX_FIELDS_BYTES, OutsideServiceUnavailable, Resources } from "@jive-sh/workflow-platform";
+import { OutsideServiceUnavailable, Resources } from "@jive-sh/workflow-platform";
 import { Effect, Equal, Option, Result, Schema, Semaphore } from "effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
-import { commitSourceArguments, type CommitSourceInput, gitHostClient, type RepositoryPin } from "jive-resource-provider-git-host";
+import { type CommitSourceInput, gitHostClient, type RepositoryPin } from "jive-resource-provider-git-host";
 import type { IMachineCache } from "../env";
 import { SkillFilesError, type SkillFilesFailure, SkillFilesUnavailable } from "./skill-text";
 
@@ -42,8 +42,9 @@ export interface ISkillsRepository {
   latest(): Effect.fn.Return<RepositoryTree, SkillFilesFailure>;
   /**
    * Writes `changes` in one commit on `on`, the tree the change was built on: false, and nothing written, when the branch
-   * moved since. Refused, and nothing written, for a change naming a credential's path, one whose call would be over the
-   * organization's cap, and one the host refuses, with the host's reason.
+   * moved since. Refused, and nothing written, for a change naming a credential's path, one whose call the organization
+   * refuses (its arguments over the organization's cap among them), with the organization's words, and one the host
+   * refuses, with the host's reason.
    */
   commit(input: {
     readonly on: RepositoryTree;
@@ -71,8 +72,6 @@ const encodeKeptTree = Schema.encodeSync(KeptTree);
 const unavailable = (reason: string) =>
   new SkillFilesUnavailable({ reason, cause: new OutsideServiceUnavailable({ service: "git-host", reason, retryAt: Option.none() }) });
 const refused = (reason: string) => new SkillFilesError({ reason });
-/** A call's arguments as the organization measures them: their JSON, in UTF-8 bytes. Pure. */
-const bytesOf = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).byteLength;
 const findText = (tree: RepositoryTree, path: string): Option.Option<string> => Option.fromUndefinedOr(tree.files.get(path));
 
 /** Whether every file `changes` write or delete holds the same text in both trees, or is in neither. Pure. */
@@ -80,29 +79,13 @@ const isUnchangedBetween = (input: { readonly before: RepositoryTree; readonly a
   input.changes.every(({ path }) => Equal.equals(findText(input.before, path), findText(input.after, path)));
 
 /**
- * Why a commit may not be sent, if it may not: a credential's path, or arguments over the organization's cap on a resource
- * call, named with their size. `arguments` are the call's `args` exactly as they are sent. `workers:resourceCall` refuses
- * a call whose `args`, as JSON in UTF-8, are over `MAX_FIELDS_BYTES` by throwing, which reaches a step as the same
- * `ResourceCallFailed` an unreachable organization does, and a step takes that as an outside failure and tries again
- * without end; so the commit is measured before it is sent. The connector's own limits on a commit are the connector's:
- * it refuses a commit over them with its reason. Pure.
+ * Why a commit may not be sent, if it may not: it names a credential's path. The organization refuses a commit whose
+ * arguments are over its cap on a resource call (`ResourceCallRefused`), and the connector one over its own limits, each
+ * with its reason. Pure.
  */
-export const findCommitRefusal = (input: {
-  readonly changes: ReadonlyArray<FileChange>;
-  readonly arguments: Readonly<Record<string, unknown>>;
-}): Option.Option<string> => {
-  const argumentBytes = bytesOf(input.arguments);
-  const checks = [
-    ...input.changes.map(({ path }) => ({
-      isMet: !CREDENTIAL_PATHS.has(path),
-      refusal: `${path} holds a credential and is never part of the skills repository: no change may write or delete it`,
-    })),
-    {
-      isMet: argumentBytes <= MAX_FIELDS_BYTES,
-      refusal: `the commit's arguments are ${argumentBytes} bytes, over the ${MAX_FIELDS_BYTES} the organization takes in one resource call`,
-    },
-  ];
-  return Option.map(Option.fromUndefinedOr(checks.find(({ isMet }) => !isMet)), ({ refusal }) => refusal);
+export const findCommitRefusal = (changes: ReadonlyArray<FileChange>): Option.Option<string> => {
+  const maybeCredential = Option.fromUndefinedOr(changes.find(({ path }) => CREDENTIAL_PATHS.has(path)));
+  return Option.map(maybeCredential, ({ path }) => `${path} holds a credential and is never part of the skills repository: no change may write or delete it`);
 };
 
 /** Every file of a downloaded tarball by its path in the repository: the archive's top folder is dropped, and every credential left out. */
@@ -125,7 +108,7 @@ export class SkillsRepository implements ISkillsRepository {
   private maybePin: Option.Option<RepositoryPin> = Option.none();
   /** One write of the run at a time, so each is sent on the commit the one before it made. */
   private readonly writes = Semaphore.makeUnsafe(1);
-  private readonly repository: ReturnType<typeof gitHostClient<Resources.ResourceCallFailed>>;
+  private readonly repository: ReturnType<typeof gitHostClient<Resources.ResourceCallFailed | Resources.ResourceCallRefused>>;
 
   constructor(
     calls: Resources.IResources,
@@ -136,13 +119,19 @@ export class SkillsRepository implements ISkillsRepository {
   }
 
   /**
-   * A provider call's answer. A call that failed is an outside failure, with what failed as the failing side gave it: the
-   * platform gives a step one failure for an organization that refused the call and one it could not reach.
+   * A provider call's answer. A call that got no answer (`ResourceCallFailed`) is an outside failure, which waits and is
+   * sent again; a call the organization refused for what it asks (`ResourceCallRefused`) is refused again however often it
+   * is sent, so it fails the run with the refusal's words.
    */
-  private *answered<A>(what: string, call: () => Effect.fn.Return<A, Resources.ResourceCallFailed | { readonly _tag: "InvalidGitHostAnswer" }>) {
-    return yield* Effect.mapError(Effect.gen(call), (e) =>
-      e._tag === "ResourceCallFailed" ? unavailable(`${what}: ${e.message}`) : refused(`${what}: ${e._tag}`),
-    );
+  private *answered<A>(
+    what: string,
+    call: () => Effect.fn.Return<A, Resources.ResourceCallFailed | Resources.ResourceCallRefused | { readonly _tag: "InvalidGitHostAnswer" }>,
+  ) {
+    return yield* Effect.mapError(Effect.gen(call), (e) => {
+      if (e._tag === "ResourceCallFailed") return unavailable(`${what}: ${e.message}`);
+      if (e._tag === "ResourceCallRefused") return refused(`${what}: ${e.message}`);
+      return refused(`${what}: ${e._tag}`);
+    });
   }
 
   *tree(): Effect.fn.Return<RepositoryTree, SkillFilesFailure> {
@@ -244,8 +233,7 @@ export class SkillsRepository implements ISkillsRepository {
       deletions: changes.filter(({ maybeText }) => Option.isNone(maybeText)).map(({ path }) => ({ path })),
     });
     const sent = commitOn(yield* this.pin());
-    // Checked on the arguments exactly as they would be sent.
-    const maybeRefusal = findCommitRefusal({ changes, arguments: commitSourceArguments(sent) });
+    const maybeRefusal = findCommitRefusal(changes);
     if (Option.isSome(maybeRefusal)) return yield* Effect.fail(refused(maybeRefusal.value));
     const answer = yield* this.answered(`${title} could not be committed`, () => this.repository.commitSource(sent));
     if (answer.status === "conflict") {

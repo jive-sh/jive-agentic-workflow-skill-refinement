@@ -7,7 +7,14 @@ import { expect, test } from "bun:test";
 import { defineSchema, httpRouter, internalMutationGeneric, internalQueryGeneric, makeFunctionReference } from "convex/server";
 import { v } from "convex/values";
 import { convexTest } from "convex-test";
-import { WORKER_ACCESS_DEFAULTS, WORKER_ISSUER, workerFunctions, workerHttp, workerTables, type WorkerAccessInput } from "@jive-sh/workflow-platform";
+import {
+  type AuthorizeWorkerSession,
+  WORKER_ACCESS_DEFAULTS,
+  workerFunctions,
+  workerHttp,
+  workerTables,
+  type WorkerAccessInput,
+} from "@jive-sh/workflow-platform";
 import type { ComponentApi } from "@jive-sh/workflow-platform/component/_generated/component.js";
 import platformSchema from "@jive-sh/workflow-platform/component/schema.ts";
 import { Option, Schema } from "effect";
@@ -18,16 +25,13 @@ import { componentModules } from "./testing/platform-component";
 
 const workflow = skillRefinement.name;
 const ITEM = "2026-12-28T00-00-00-sent-by-mistake";
-/** The intake token of the machine that handed the item over. */
-const intake = {
-  issuer: WORKER_ISSUER,
-  subject: "account-1",
-  organization: "acme",
-  purpose: "intake",
-  device: "d1",
-  deviceName: "laptop",
-  workflows: [workflow],
-};
+/** The organization session of the machine that handed the item over, as jive-daemon derives it for the organization. */
+const INTAKE_SESSION = "jive_org_laptop_intake";
+/** The organization's session check: the laptop's session, for intake in acme, is its account's device; nothing else is. */
+const authorizeSession: AuthorizeWorkerSession = async (_ctx, { sessionToken, organization, purpose }) =>
+  sessionToken === INTAKE_SESSION && organization === "acme" && purpose === "intake"
+    ? { status: "allowed", session: { accountId: "account-1", maybeDeviceId: Option.some("d1"), maybeDeviceName: Option.some("laptop") } }
+    : { status: "refused", reason: "Session denied" };
 const DRAFTING = { ...modelGroups.drafting.choices[0], connector: "Primary" };
 const CHECKING = { ...modelGroups.checking.choices[0], connector: "Classifier" };
 const decisions = new Set(["classify", "choose", "retire", "install"]);
@@ -39,6 +43,7 @@ const query = (name: string) => makeFunctionReference<"query">(`workflows:${name
 async function organization() {
   const access: WorkerAccessInput = {
     ...WORKER_ACCESS_DEFAULTS,
+    maybeAuthorizeSession: Option.some(authorizeSession),
     organization: "acme",
     module: "workers",
     requirePackageVersionFor: [],
@@ -62,6 +67,9 @@ async function organization() {
       task: query("task"),
       maybeCallResource: Option.none(),
       maybeWithdrawTask: Option.some(mutation("withdrawTask")),
+      maybeTaskStatus: Option.none(),
+      maybeWaiting: Option.none(),
+      maybeReportModels: Option.none(),
     },
   };
   const functions = workerFunctions(access);
@@ -93,7 +101,7 @@ async function organization() {
   await app.mutation(platform.workflows.register, { graph: skillRefinement.graph });
   await app.mutation(platform.workflows.setBudgets, { workflow, budgets: { agents: 1, cpu: 1 } });
   const post = async (path: string, body: object) => {
-    const response = await app.withIdentity(intake).fetch(path, { method: "POST", body: JSON.stringify(body) });
+    const response = await app.fetch(path, { headers: { "x-jive-session-token": INTAKE_SESSION }, method: "POST", body: JSON.stringify(body) });
     return { status: response.status, body: await response.json() };
   };
   const take = (step: string) =>

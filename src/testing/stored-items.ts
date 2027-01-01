@@ -14,6 +14,7 @@ import {
   answering,
   BARE_MACHINE,
   BETTER,
+  classifierCall,
   draftText,
   fakeJev,
   fakeRunner,
@@ -38,6 +39,18 @@ export const RecordedRun = Schema.Struct({
   asked: Schema.Array(Schema.String),
 });
 export type RecordedRun = typeof RecordedRun.Type;
+
+/** What the Opus judge made of the original replies of the items' cases, which a judge is held to. */
+export const BASELINES: IRefinementMachine["baselines"] = {
+  replies: [
+    { case: "case-02", pass: false },
+    { case: "good-01", pass: true },
+  ],
+  actions: [
+    { case: "case-01", pass: false },
+    { case: "case-07", pass: false },
+  ],
+};
 
 /** Later than any file the tests write, so the times in a record are only this one. */
 export const NOW = new Date("2030-01-01T00:00:00Z");
@@ -191,7 +204,6 @@ export const choiceFor = (step: string): SelectedModel => (DECISIONS.includes(st
 
 /** The machine's one subscription, under a name no record may hold. */
 const BINDINGS: Option.Option.Value<IRefinementMachine["maybeBindings"]> = {
-  maybeJevConnector: Option.some(CLASSIFIER.connector),
   selectionFor: () =>
     Option.some({
       run: (use) =>
@@ -239,22 +251,14 @@ export const machineOf = ({ root, name, item }: { readonly root: string; readonl
       ? Option.getOrThrow(Option.fromUndefinedOr(drafts.shift()))
       : gradeWithExtra(call, reply(call));
   };
+  const call = classifierCall(jev, host.resources);
   const services = Layer.mergeAll(
     Layer.succeed(RefinementMachine, {
       ...BARE_MACHINE,
       maybeBindings: Option.liftPredicate(BINDINGS, () => item.choosesModels),
       cache,
       now: () => NOW.getTime() / 1000,
-      baselines: {
-        replies: [
-          { case: "case-02", pass: false },
-          { case: "good-01", pass: true },
-        ],
-        actions: [
-          { case: "case-01", pass: false },
-          { case: "case-07", pass: false },
-        ],
-      },
+      baselines: BASELINES,
     }),
     Layer.succeed(Jev, jev),
     Layer.succeed(AgentRunner, fakeRunner(write)),
@@ -262,13 +266,14 @@ export const machineOf = ({ root, name, item }: { readonly root: string; readonl
     Layer.succeed(Resources.Resources, {
       *call(input) {
         if (input.function === "commitSource") sent.push(`${String(input.args["title"])} ${shaOf(JSON.stringify(input.args))}`);
-        return yield* host.resources.call(input);
+        return yield* call(input);
       },
     }),
   );
   return {
     services,
     host,
+    call,
     cache,
     asked,
     skills: () => host.texts(),

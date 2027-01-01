@@ -1,16 +1,15 @@
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import { AgentRunner as Agents, computeResourcesOf, FileStore as Files, Resources, Tasks, type WorkflowGraph } from "@jive-sh/workflow-platform";
-// The worker loop's own modules, not its index, whose file store needs `node:crypto`: this module is bundled into Convex
-// with the workflows, from the package's root.
 import { ConvexWorkflowPlatformClient, WORKER_FUNCTION_DEFAULTS, WorkflowPlatformClient } from "@jive-sh/workflow-platform/worker/platform-client.js";
 import { WORKER_DEFAULTS, workOnce, type WorkerOptions } from "@jive-sh/workflow-platform/worker/worker.js";
 import { Effect, Equal, Layer, Option, pipe } from "effect";
 import { type IMachineCache, JUDGE_BASELINES, RefinementMachine, type IRefinementMachine } from "./env";
-import { JevLive, type JevConfig } from "./jev/impl";
 import { findItem, type ManagedTurn, StepEnd, withoutAddressesOrCredentials } from "./managed-turn";
+import { modelGroups } from "./refinement/models";
+import { writerBillingFailure } from "./writer/failure";
 import { SelectedWriter, writerOn } from "./writer/impl";
-import type { MachineWriter } from "./writer/interface";
+import { WriterError, type MachineWriter } from "./writer/interface";
 
 interface RunFiles {
   read(file: { readonly name: string; readonly ref: string }): Promise<Uint8Array>;
@@ -76,7 +75,14 @@ const agentRunnerOn = (input: { readonly writer: MachineWriter; readonly writeTr
             onSome: ({ resources }) => Effect.provideService(write, Resources.Resources, resources),
           },
         ),
-        Effect.mapError((cause) => new Agents.AgentRunFailed({ cause })),
+        Effect.mapError((cause) => {
+          // A selected machine subscription supplies its writer directly and can bypass writerOn.
+          if (cause instanceof WriterError) {
+            const failure = Option.getOrElse(writerBillingFailure("writer", cause.reason), () => cause);
+            return new Agents.AgentRunFailed({ cause: failure });
+          }
+          return new Agents.AgentRunFailed({ cause });
+        }),
       );
       const transcript = yield* Effect.tryPromise({
         try: () =>
@@ -113,24 +119,21 @@ const agentRunnerOn = (input: { readonly writer: MachineWriter; readonly writeTr
   return { ...runner(Option.none()), maybeForResource: Option.some((bound) => runner(Option.some(bound))) };
 };
 
-/**
- * The daemon supplies local subscriptions. The platform gives each claimed run its own access to the skills repository
- * and, when selected, the organization's writer.
- */
-export const managedWorkerServices = (input: {
+interface MachineServices {
   readonly machine: Omit<IRefinementMachine, "jevModel" | "maybeBindings" | "maybeWriters">;
-  readonly jev: JevConfig;
   readonly writer: MachineWriter;
   readonly writeTranscript: RunFiles["write"];
-}) =>
+}
+
+/** Older daemons pass additional classifier settings. Only the run's grant selects the classifier. */
+export const managedWorkerServices = <Input extends MachineServices>(input: Input) =>
   Layer.mergeAll(
     Layer.succeed(RefinementMachine, {
       ...input.machine,
-      jevModel: input.jev.model,
-      maybeBindings: Option.some({ selectionFor: input.writer.selectionFor, maybeJevConnector: input.jev.maybeConnector }),
+      jevModel: modelGroups.checking.choices[0].model,
+      maybeBindings: Option.some({ selectionFor: input.writer.selectionFor }),
       maybeWriters: input.writer.maybeSelection,
     }),
-    JevLive(input.jev),
     Layer.succeed(Agents.AgentRunner, agentRunnerOn(input)),
   );
 
@@ -264,14 +267,13 @@ export const folderCache = (root: string): IMachineCache => ({
   },
 });
 
-export const runManagedTurn = async (
-  input: Parameters<typeof managedWorkerTurn>[0] & {
-    /** The machine's folder for the workflow's caches, never synced. */
-    readonly cacheRoot: string;
-    readonly jev: JevConfig;
-    readonly writer: MachineWriter;
-  },
-) => {
+type DaemonTurn = Parameters<typeof managedWorkerTurn>[0] & {
+  /** The machine's folder for the workflow's caches, never synced. */
+  readonly cacheRoot: string;
+  readonly writer: MachineWriter;
+};
+
+export const runManagedTurn = async <Input extends DaemonTurn>(input: Input) => {
   let maybeFiles = Option.none<RunFiles>();
   return Effect.runPromise(
     managedWorkerTurn({
@@ -291,7 +293,6 @@ export const runManagedTurn = async (
             now: () => Date.now() / 1000,
             baselines: JUDGE_BASELINES,
           },
-          jev: input.jev,
           writer: input.writer,
           writeTranscript: async (transcript) => {
             const files = Option.getOrThrowWith(maybeFiles, () => new Error(UNCLAIMED));
