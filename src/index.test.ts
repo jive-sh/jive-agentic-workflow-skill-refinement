@@ -3,7 +3,6 @@ import { deepStrictEqual } from "node:assert/strict";
 import { activityOfGraph, problemsOf, Resources } from "@jive-sh/workflow-platform";
 import { Array, Option, Record, Schema } from "effect";
 import manifest from "../package.json";
-import { Jev } from "./jev/interface";
 import { AgentRunner } from "./platform";
 import { refinement, calibrate, classify, draft, choose, retire, ab, judge, install, requeueDue, refinementTask, retraction, skillRefinement } from "./index";
 import { parkedEnds } from "./requeue";
@@ -146,7 +145,6 @@ test("the local steps and the compiled workflow share every model assignment, ou
     const access = Option.getOrThrow(Option.fromUndefinedOr(step.access));
     expect(Option.fromUndefinedOr(access.resources)).toEqual(Option.some(offered));
     expect(access.services).toContain(Resources.Resources.key);
-    expect(access.services.includes(Jev.key)).toBe(offered.includes("jev"));
     expect(access.services.includes(AgentRunner.key)).toBe(local.modelGroup === "drafting");
     for (const outcome of local.endStates) {
       const lines = graph.lines.filter(({ from }) => "step" in from && from.step === id && from.endState === outcome);

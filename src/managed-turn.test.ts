@@ -39,6 +39,9 @@ const itemAt = async (wanted: string, label: string = wanted) => {
   return { machine, task };
 };
 
+const classifier = choiceFor("classify");
+const classifierGrant = { ...resources.jev, connection: "typesafe:organization", instance: classifier.model };
+
 let turns = 0;
 /** The worker's one turn on the item at `step`, with every call it made of the deployment and every file it kept. */
 const turnAt = async (
@@ -46,23 +49,30 @@ const turnAt = async (
   writingOn: (cache: IMachineCache) => Layer.Layer<AgentRunner> | Layer.Layer<AgentRunner | RefinementMachine> = () => unboundRunner,
   refused: Readonly<Record<string, string>> = {},
   maybeGenerate: Option.Option<(args: Readonly<Record<string, unknown>>) => Promise<unknown>> = Option.none(),
+  classifierOptions: {
+    readonly maybeGrant?: Option.Option<typeof classifierGrant>;
+    readonly reply?: unknown;
+  } = {},
 ) => {
   turns += 1;
   const { machine, task } = await itemAt(step, `${step} turn ${turns}`);
   const kept: Record<string, string> = {};
   const choice = choiceFor(step);
-  // A step that writes also needs the classifier.
-  const offered = [choice, ...[choiceFor("classify")].filter(({ resource }) => resource !== choice.resource)];
-  const bound = [
-    ...offered.map(({ resource, model }) => {
-      const [, declared] = Option.getOrThrow(Array.findFirst(Object.entries(resources), ([name]) => name === resource));
-      if (Option.isSome(maybeGenerate) && resource === choice.resource)
-        return [resource, { ...declared, connection: "models:private", instance: "subscription-1" }] as const;
-      return [resource, { ...declared, connection: "worker", instance: model }] as const;
-    }),
-    // The skills repository the organization bound, on its own GitHub connection.
-    ["skills", { ...resources.skills, connection: "github", instance: REPOSITORY.id }] as const,
-  ];
+  const maybeClassifier = step === "ab" ? Option.none() : (classifierOptions.maybeGrant ?? Option.some(classifierGrant));
+  const bound = {
+    ...Object.fromEntries(Option.toArray(Option.map(maybeClassifier, (grant) => [classifier.resource, grant] as const))),
+    ...(choice.resource === classifier.resource
+      ? {}
+      : {
+          [choice.resource]: {
+            provider: "agentic",
+            type: "generative-inference",
+            connection: Option.isSome(maybeGenerate) ? "models:private" : "worker",
+            instance: Option.isSome(maybeGenerate) ? "subscription-1" : choice.model,
+          },
+        }),
+    skills: { ...resources.skills, connection: "github", instance: REPOSITORY.id },
+  };
   const claim = JSON.stringify({
     workflow: "skillRefinement",
     step,
@@ -74,14 +84,15 @@ const turnAt = async (
       notes: task.notes.map((note) => ({ at: 0, workflow: "skillRefinement", note })),
     },
     modelChoice: choice,
-    resources: Object.fromEntries(bound),
+    resources: bound,
   });
   // The organization's `resourceCall` passes the run's call to the connector the resource is bound to: here, the fake host.
   const deployment = fakeDeployment(Option.some(claim), {
     maybeResourceCall: Option.some((args) => {
       const call = Schema.decodeUnknownSync(ResourceCall)(args);
       if (Option.isSome(maybeGenerate) && call.module === "inference") return maybeGenerate.value(call.args);
-      return Effect.runPromise(Effect.gen(() => machine.host.resources.call(call)));
+      if (call.resource === classifier.resource && "reply" in classifierOptions) return Promise.resolve(classifierOptions.reply);
+      return Effect.runPromise(Effect.gen(() => machine.call(call)));
     }),
     refused,
     budgets: [],
@@ -92,7 +103,7 @@ const turnAt = async (
       worker: "device",
       token: async () => TOKEN,
       *modelOffers() {
-        return offered.filter((one) => Option.isNone(maybeGenerate) || one.resource !== choice.resource).map((one) => ({ ...one, available: true }));
+        return choice.resource === classifier.resource || Option.isSome(maybeGenerate) ? [] : [{ ...choice, available: true }];
       },
       filesForRun: (run) => ({
         read: async ({ ref }) => {
@@ -118,13 +129,18 @@ const ResourceCall = Schema.Struct({
   function: Schema.String,
   args: Schema.Record(Schema.String, Schema.Unknown),
 });
+const callsTo = (deployment: ReturnType<typeof fakeDeployment>, resource: string) =>
+  deployment
+    .allSentTo("workers:resourceCall")
+    .map((sent) => Schema.decodeUnknownSync(ResourceCall)(sent))
+    .filter((call) => call.resource === resource);
+
 /** The functions of the skills repository a turn called, in order. */
-const resourceFunctions = (deployment: ReturnType<typeof fakeDeployment>) =>
-  deployment.allSentTo("workers:resourceCall").map((sent) => Schema.decodeUnknownSync(ResourceCall)(sent).function);
+const resourceFunctions = (deployment: ReturnType<typeof fakeDeployment>) => callsTo(deployment, "skills").map((call) => call.function);
 
 /** The worker's own runner on a machine whose bound subscription fails for `reason`, keeping the machine's own cache. */
 const failingWriter = (reason: string) => (cache: IMachineCache) => {
-  const selected = choiceFor("draft");
+  const selected = choiceFor("ab");
   const backend = {
     tool: "private-account",
     provider: "claude",
@@ -136,7 +152,6 @@ const failingWriter = (reason: string) => (cache: IMachineCache) => {
   const services = managedWorkerServices({
     ...BARE_SERVICES,
     machine: { ...BARE_SERVICES.machine, cache },
-    jev: { ...BARE_SERVICES.jev, maybeConnector: Option.some(choiceFor("classify").connector) },
     writer: { ...BARE_WRITER, selectionFor: () => Option.some({ run: (use) => use(backend) }) },
   });
   return Layer.unwrap(
@@ -146,13 +161,19 @@ const failingWriter = (reason: string) => (cache: IMachineCache) => {
   );
 };
 /** The worker refuses to start without a runner it can bind to a connector, even for a step that writes no text. */
-const unboundRunner = Layer.succeed(AgentRunner, {
+const unboundRunnerService: typeof AgentRunner.Service = {
   maybeForResource: Option.some(() => {
     throw new Error("a decision step binds no writer");
   }),
   *run() {
-    return yield* Effect.die("a decision step writes no text");
+    return yield* Effect.die("This turn writes no text");
   },
+};
+const unboundRunner = Layer.succeed(AgentRunner, unboundRunnerService);
+
+const forbiddenRunner = Layer.succeed(AgentRunner, {
+  ...unboundRunnerService,
+  maybeForResource: Option.some(() => unboundRunnerService),
 });
 
 const ITEM = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ item: Schema.String })))(START.fields).item;
@@ -307,7 +328,7 @@ test("an installed item is reported with its record, and the turn names its step
 });
 
 test("a step whose writer fails is reported with the reason the writer gave, and names no account of the machine", async () => {
-  const { turned, deployment, kept } = await turnAt("draft", failingWriter("Primary failed to write"));
+  const { turned, deployment, kept } = await turnAt("ab", failingWriter("Primary failed to write"));
   expect(deployment.paths().filter((called) => called !== "workers:resourceCall")).toEqual(["workers:take", "workers:fail"]);
   expect(resourceFunctions(deployment)).toEqual(["defaultBranchHead"]);
   const failed = deployment.sentTo("workers:fail");
@@ -316,24 +337,107 @@ test("a step whose writer fails is reported with the reason the writer gave, and
   expect(failed).not.toHaveProperty("outside");
   expect(JSON.stringify(failed)).not.toContain("private-account");
   expect(kept).toEqual({});
-  expect(turned).toEqual(tookStep({ step: "draft", end: StepEnd.Failed({ reason }), maybeInstalledTask: Option.none() }));
+  expect(turned).toEqual(tookStep({ step: "ab", end: StepEnd.Failed({ reason }), maybeInstalledTask: Option.none() }));
 });
 
-test("any other step's turn names its end state and no installed task", async () => {
+test("Classify sends the claim's questions through the declared Jev resource without a machine key or model offer", async () => {
   const { turned, deployment } = await turnAt("classify");
   expect(turned).toEqual(tookStep({ step: "classify", end: StepEnd.Completed({ endState: "classified" }), maybeInstalledTask: Option.none() }));
-  expect(deployment.sentTo("workers:complete")).toMatchObject({ endState: "classified" });
+  expect(deployment.sentTo("workers:take")).toMatchObject({ modelOffers: [] });
+  expect(deployment.sentTo("workers:complete")).toMatchObject({
+    endState: "classified",
+    fields: { classified: { kind: "repeat", jevModel: "jev-1.14.0" } },
+  });
+  const calls = callsTo(deployment, classifier.resource);
+  expect(calls).toHaveLength(2);
+  for (const call of calls) {
+    expect(call).toMatchObject({ run: "run-1", module: "classifiers", function: "classify" });
+    expect(Object.keys(call.args).sort()).toEqual(["questions", "state"]);
+  }
+});
+
+test("Judge calls Jev through the same run independently of the selected writer", async () => {
+  const reply = fakeWrite();
+  const { deployment, calls } = await onConnector("judge", async ({ system, prompt, model }) => ({
+    status: "generated",
+    text: reply({ instructions: system, prompt }),
+    spend: { model, inputTokens: 3, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 4, costUsd: 0.25 },
+  }));
+  expect(deployment.sentTo("workers:complete")).toMatchObject({ run: "run-1", endState: "winner" });
+  expect(calls.length).toBeGreaterThan(0);
+  const jevCalls = callsTo(deployment, classifier.resource);
+  expect(jevCalls.length).toBeGreaterThan(0);
+  for (const call of jevCalls) {
+    expect(call).toMatchObject({ run: "run-1", module: "classifiers", function: "classify" });
+    expect(Object.keys(call.args).sort()).toEqual(["questions", "state"]);
+  }
+});
+
+test.each([
+  { name: "a missing grant", maybeGrant: Option.none() },
+  { name: "a worker-local grant", maybeGrant: Option.some({ ...classifierGrant, connection: "worker" }) },
+  { name: "a grant for another model", maybeGrant: Option.some({ ...classifierGrant, instance: "other" }) },
+])("an agent with $name dispatches neither the classifier nor the writer", async ({ maybeGrant }) => {
+  const { deployment, kept } = await turnAt(
+    "draft",
+    () => forbiddenRunner,
+    {},
+    Option.some(async () => {
+      throw new Error("The writer must never be called");
+    }),
+    { maybeGrant },
+  );
+  expect(deployment.allSentTo("workers:resourceCall")).toEqual([]);
+  expect(deployment.allSentTo("workers:complete")).toEqual([]);
+  expect(deployment.sentTo("workers:fail")).toMatchObject({
+    run: "run-1",
+    outside: { service: "jev", reason: "The run has no matching classifier connector grant" },
+  });
+  expect(kept).toEqual({});
+});
+
+test("the platform refuses a worker-local writer paired with an organization classifier", async () => {
+  const { deployment } = await turnAt("draft", () => forbiddenRunner);
+  expect(deployment.allSentTo("workers:resourceCall")).toEqual([]);
+  expect(deployment.sentTo("workers:fail")).toMatchObject({
+    run: "run-1",
+    error: expect.stringContaining("bound inference resource"),
+  });
+});
+
+test("an unavailable classifier parks the claim as an outside-service failure", async () => {
+  const reason = "TypeSafe classification is unavailable (HTTP 429)";
+  const { deployment, kept } = await turnAt("classify", () => unboundRunner, {}, Option.none(), {
+    reply: { status: "unavailable", reason },
+  });
+  expect(callsTo(deployment, classifier.resource)).toHaveLength(1);
+  expect(deployment.allSentTo("workers:complete")).toEqual([]);
+  expect(deployment.sentTo("workers:fail")).toMatchObject({ run: "run-1", outside: { service: "jev", reason } });
+  expect(kept).toEqual({});
 });
 
 const HOST = new URL(DEPLOYMENT).host;
 
+test("a selected machine writer's billing refusal parks the claim with a public reason", async () => {
+  const diagnostic = "HTTP 402: private provider diagnostic";
+  const { deployment, kept } = await turnAt("ab", failingWriter(diagnostic));
+  expect(deployment.allSentTo("workers:complete")).toEqual([]);
+  const failure = deployment.sentTo("workers:fail");
+  expect(failure).toMatchObject({
+    run: "run-1",
+    outside: { service: "writer", reason: "The writer's billing account needs attention" },
+  });
+  expect(JSON.stringify(failure)).not.toContain(diagnostic);
+  expect(kept).toEqual({});
+});
+
 test("the reason a turn returns keeps no address, no host of the deployment, no token and no file's content", async () => {
   const said = `Primary failed at ${DEPLOYMENT}/api/run?key=${TOKEN}, sent ${TOKEN} to ${HOST}`;
-  const { turned, deployment, task } = await turnAt("draft", failingWriter(said));
+  const { turned, deployment, task } = await turnAt("ab", failingWriter(said));
   // The organization keeps what the step failed with, as the platform's worker sends it.
   expect(deployment.sentTo("workers:fail")).toMatchObject({ error: `Error: the agent run failed: WriterError: ${said}` });
   const reason = "Error: the agent run failed: WriterError: Primary failed at <address>, sent <withheld> to <withheld>";
-  expect(turned).toEqual(tookStep({ step: "draft", end: StepEnd.Failed({ reason }), maybeInstalledTask: Option.none() }));
+  expect(turned).toEqual(tookStep({ step: "ab", end: StepEnd.Failed({ reason }), maybeInstalledTask: Option.none() }));
   const returned = JSON.stringify(turned);
   for (const secret of [TOKEN, HOST, DEPLOYMENT]) expect(returned).not.toContain(secret);
   const contents = Object.values(task.files).filter((text) => text.length > 40);
@@ -355,9 +459,9 @@ test("an end state the organization refused is the run's failure, with no instal
 });
 
 test("a turn whose failure never reached the organization says that neither report did", async () => {
-  const { turned, deployment } = await turnAt("draft", failingWriter("Primary failed to write"), { "workers:fail": "The deployment is down" });
+  const { turned, deployment } = await turnAt("ab", failingWriter("Primary failed to write"), { "workers:fail": "The deployment is down" });
   expect(deployment.paths().filter((called) => called === "workers:fail").length).toBeGreaterThan(1);
-  expect(turned).toEqual(tookStep({ step: "draft", end: StepEnd.Unreported(), maybeInstalledTask: Option.none() }));
+  expect(turned).toEqual(tookStep({ step: "ab", end: StepEnd.Unreported(), maybeInstalledTask: Option.none() }));
 });
 
 test("a feedback task's fields name its item, and the timer's turn task names none", () => {

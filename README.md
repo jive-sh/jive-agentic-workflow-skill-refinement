@@ -67,8 +67,12 @@ that choice until it ends. The binding determines where the writer runs.
   sends the instructions and prompt through the run’s `inference.generate` grant. The platform supplies the model
   and subscription. A refused or failed call never switches to a machine subscription within the run.
 
-`JevConfig.maybeConnector` identifies the classifier separately. Credentials and private account paths stay with
-the machine or connector that owns them. The timer can run without a model.
+The organization binds `jev` to a classifier connector for `jev-latest` with permission to `classify`. Steps send
+their questions through the run’s [classifier grant](src/jev/impl.ts). The connector holds the credential and
+contacts the classifier. A missing or mismatched grant stops the claim before classification.
+
+On Workflow Platform 5.6, steps that use both Jev and a writer require an organization-bound writer as well.
+A/B can still use a machine subscription because it does not call Jev.
 
 Each turn returns what it did ([`ManagedTurn`](src/managed-turn.ts)), so the daemon can log one line per step. A turn
 that took a step names its workflow, step and run, the feedback item its task holds (none on the timer's turn task),
@@ -80,7 +84,8 @@ Every comparison uses one writer for the current text and all candidates. The wo
 reported spend through `AgentRunner`. A writer can supply measured subscription usage (`maybeUsage`) independently of
 token cost.
 If a binding disappears or a service is unavailable, `OutsideServiceUnavailable` preserves the item's queue
-position without consuming a try. The platform waits for the reported reset or applies its own backoff. A new
+position without consuming a try. Explicit writer billing refusals use the same wait with a public reason.
+The platform waits for the reported reset or applies its own backoff. A new
 claim can select another eligible writer. An item's own failures count toward the [retry limit](src/steps-shared.ts). A
 writer's failure is recorded on the task with the reason the machine gives, which must name no account and no folder.
 The shared input fingerprint excludes machine-specific writer order so moving between workers cannot trigger a retry.

@@ -7,11 +7,9 @@ import { expect, test } from "bun:test";
 import { AgentRunner as Agents, OutsideServiceUnavailable } from "@jive-sh/workflow-platform";
 import { Array, Effect, Option, Result } from "effect";
 import { managedWorkerServices } from "./managed-worker";
-import { Jev } from "./jev/interface";
 import { writersForClaim } from "./managed-host";
 import { AgentRunner } from "./platform";
 import { modelGroups } from "./refinement";
-import { JevLive } from "./jev/impl";
 import { guarded } from "./steps-shared";
 import type { MachineWritten } from "./writer/interface";
 import { BARE_MACHINE, BARE_SERVICES, BARE_WRITER } from "./testing/harness";
@@ -87,21 +85,6 @@ test("an error the machine's writer throws is recorded by its kind alone, since 
   expect(failure).toBe("the agent run failed: WriterError: the machine's writer failed: Error");
 });
 
-test("a missing classifier key waits without making a request or consuming a try", async () => {
-  const result = await Effect.runPromise(
-    Effect.result(
-      Effect.gen(function* () {
-        return yield* (yield* Jev).ask({ state: {}, questions: {} });
-      }).pipe(Effect.provide(JevLive(BARE_SERVICES.jev))),
-    ),
-  );
-  expect(Option.getOrThrow(Result.getFailure(result))).toMatchObject({
-    _tag: "OutsideServiceUnavailable",
-    service: "jev",
-    reason: "The classifier is no longer signed in",
-  });
-});
-
 const choice = { ...modelGroups.drafting.choices[1], connector: "Second" };
 const classifier = { ...modelGroups.checking.choices[0], connector: "Classifier" };
 /** A machine whose one writer is bound to `choice`, and now runs another model. */
@@ -109,7 +92,6 @@ const bound = {
   ...BARE_MACHINE,
   jevModel: classifier.model,
   maybeBindings: Option.some({
-    maybeJevConnector: Option.some(classifier.connector),
     selectionFor: ({ connector }: { readonly connector: string }) =>
       Option.liftPredicate(
         {
@@ -136,8 +118,6 @@ test("same-model connectors cannot substitute for one another, and changed model
   };
   const claim = writersForClaim({ machine: bound, key: "DRAFT", maybeChoice: Option.some({ ...choice, connector: "First" }) });
   expect(await reasonOf(claim)).toBe("The selected writer is no longer bound");
-  const decision = writersForClaim({ machine: bound, key: "INSTALL", maybeChoice: Option.some({ ...classifier, connector: "Other" }) });
-  expect(await reasonOf(decision)).toBe("The classifier connector changed");
   const comparison = Effect.gen(function* () {
     const maybeSelected = yield* writersForClaim({ machine: bound, key: "AB", maybeChoice: Option.some(choice) });
     return yield* Option.getOrThrow(maybeSelected).run(() => Effect.die("The wrong backend cannot start a comparison"));
@@ -157,15 +137,4 @@ test.each([
 ] as const)("$name is refused before any skill is read", async ({ key, maybeChoice, reason }) => {
   const result = await Effect.runPromise(Effect.result(writersForClaim({ machine: bound, key, maybeChoice })));
   expect(Option.getOrThrow(Result.getFailure(result))).toMatchObject({ _tag: "OutsideServiceUnavailable", reason });
-});
-
-test.each([
-  { name: "no classifier connector", maybeJevConnector: Option.none(), jevModel: classifier.model },
-  { name: "a blank classifier connector", maybeJevConnector: Option.some(" "), jevModel: classifier.model },
-  { name: "another classifier model", maybeJevConnector: Option.some(classifier.connector), jevModel: "jev-old" },
-])("a step that also classifies is refused on a machine with $name", async ({ maybeJevConnector, jevModel }) => {
-  const maybeBindings = Option.map(bound.maybeBindings, (bindings) => ({ ...bindings, maybeJevConnector }));
-  const claim = writersForClaim({ machine: { ...bound, jevModel, maybeBindings }, key: "DRAFT", maybeChoice: Option.some(choice) });
-  const result = await Effect.runPromise(Effect.result(claim));
-  expect(Option.getOrThrow(Result.getFailure(result))).toMatchObject({ reason: "The declared classifier is not bound on this worker" });
 });

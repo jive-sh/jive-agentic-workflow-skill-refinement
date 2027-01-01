@@ -14,6 +14,7 @@ import {
   answering,
   BARE_MACHINE,
   BETTER,
+  classifierCall,
   draftText,
   fakeJev,
   fakeRunner,
@@ -191,7 +192,6 @@ export const choiceFor = (step: string): SelectedModel => (DECISIONS.includes(st
 
 /** The machine's one subscription, under a name no record may hold. */
 const BINDINGS: Option.Option.Value<IRefinementMachine["maybeBindings"]> = {
-  maybeJevConnector: Option.some(CLASSIFIER.connector),
   selectionFor: () =>
     Option.some({
       run: (use) =>
@@ -239,6 +239,7 @@ export const machineOf = ({ root, name, item }: { readonly root: string; readonl
       ? Option.getOrThrow(Option.fromUndefinedOr(drafts.shift()))
       : gradeWithExtra(call, reply(call));
   };
+  const call = classifierCall(jev, host.resources);
   const services = Layer.mergeAll(
     Layer.succeed(RefinementMachine, {
       ...BARE_MACHINE,
@@ -262,13 +263,14 @@ export const machineOf = ({ root, name, item }: { readonly root: string; readonl
     Layer.succeed(Resources.Resources, {
       *call(input) {
         if (input.function === "commitSource") sent.push(`${String(input.args["title"])} ${shaOf(JSON.stringify(input.args))}`);
-        return yield* host.resources.call(input);
+        return yield* call(input);
       },
     }),
   );
   return {
     services,
     host,
+    call,
     cache,
     asked,
     skills: () => host.texts(),

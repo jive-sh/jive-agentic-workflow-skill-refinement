@@ -2,7 +2,7 @@ import { Resources, Workflow } from "@jive-sh/workflow-platform";
 import { Array, Effect, Option, pipe, Result, Schema, String as Str } from "effect";
 import { readText, RefinementMachine } from "./env";
 import { checkpointFor, winnerOf } from "./install";
-import { Jev } from "./jev/interface";
+import { type IJev, Jev, JevError } from "./jev/interface";
 import { managedHost } from "./managed-host";
 import { AgentRunner, FileStore } from "./platform";
 import { activityDetails, DraftReply, modelGroups, needsClassifier, steps, titles, type Activities, type StepKey } from "./refinement";
@@ -33,6 +33,12 @@ interface Left {
   readonly gone: boolean;
 }
 
+const noClassifier: IJev = {
+  *ask() {
+    return yield* Effect.fail(new JevError({ reason: "This activity has no classifier grant" }));
+  },
+};
+
 /** A claim executes one activity. Replay earlier results in order, then stop before the next call.
  * The shared workflow chooses which step comes next, including whether a revised draft needs new examples. */
 const claim = (key: StepKey, task: Task) =>
@@ -46,7 +52,7 @@ const claim = (key: StepKey, task: Task) =>
       progress.push(...saved.entries);
       maybeCheckpoint = saved.checkpoint;
     }
-    const { runtime, machine, files, text, writes, writer, spend } = yield* managedHost({ task, key, maybeCheckpoint });
+    const { runtime, machine, files, text, writes, writer, spend, maybeJev } = yield* managedHost({ task, key, maybeCheckpoint });
     let position = 0;
     let completed = false;
     const activity = <A, I>(name: StepKey, { success }: { readonly success: Schema.Codec<A, I> }) => ({
@@ -109,8 +115,15 @@ const claim = (key: StepKey, task: Task) =>
       if (!Option.contains(judged.winner, number)) return yield* Effect.fail("The recorded winner changed");
       rule = candidate.summary;
     }
+    // Direct, unselected runs can supply Jev as a service. Selected steps use only the claim's resource grant.
+    const legacyJev = Option.isNone(task.maybeModelChoice) ? yield* Effect.serviceOption(Jev) : Option.none();
+    const jev = Option.getOrElse(Option.orElse(maybeJev, () => legacyJev), () => noClassifier);
     const result = yield* Effect.result(
-      runtime.runFeedback({ run: task.fields.item, item: task.fields.item, steps: activities }).pipe(Effect.provideService(Writer, writer)),
+      pipe(
+        runtime.runFeedback({ run: task.fields.item, item: task.fields.item, steps: activities }),
+        Effect.provideService(Writer, writer),
+        Effect.provideService(Jev, jev),
+      ),
     );
     let left: Left = { maybeNext: Option.none(), gone: false };
     if (Result.isFailure(result)) {
@@ -203,7 +216,6 @@ const activityOf = (key: StepKey) => {
 };
 /** Every step reads the skills or A/B cases, and Choose examples, Retire cases and Install write them: each reaches the repository. */
 const sharedServices = [Resources.Resources, FileStore, RefinementMachine] as const;
-const decisionServices = [Jev, ...sharedServices] as const;
 
 type GroupStep<Group extends "drafting" | "checking"> = {
   [K in StepKey]: (typeof steps)[K]["modelGroup"] extends Group ? K : never;
@@ -231,7 +243,7 @@ const decision = <K extends GroupStep<"checking">>(key: K, exit: Exit<(typeof st
     ...binding<(typeof steps)[K]["endStates"]>(key, steps[key].endStates, exit),
     modelGroup,
     activity: activityOf(key),
-    access: { ...Workflow.NO_ACCESS, services: decisionServices, resources: [SKILLS_RESOURCE] },
+    access: { ...Workflow.NO_ACCESS, services: sharedServices, resources: [SKILLS_RESOURCE] },
   });
 };
 const agent = <K extends GroupStep<"drafting">>(key: K, exit: Exit<(typeof steps)[K]["endStates"]>) => {
@@ -243,7 +255,7 @@ const agent = <K extends GroupStep<"drafting">>(key: K, exit: Exit<(typeof steps
     maybeActivity: Option.some(activityOf(key)),
     access: {
       ...Workflow.NO_ACCESS,
-      services: [AgentRunner, ...(classifier ? decisionServices : sharedServices)],
+      services: [AgentRunner, ...sharedServices],
       resources: [...(classifier ? [modelGroups.checking.choices[0].resource] : []), SKILLS_RESOURCE],
     },
   });

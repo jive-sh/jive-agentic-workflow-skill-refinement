@@ -1,6 +1,7 @@
 import { type AgentRunner, MAX_FIELDS_BYTES, OutsideServiceUnavailable, Resources, type SelectedModel } from "@jive-sh/workflow-platform";
 import { Effect, Option, Schema } from "effect";
 import { shaOf } from "../skills/skill-text";
+import { writerBillingFailure } from "./failure";
 import { type MachineSubscription, WriterError } from "./interface";
 
 const count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
@@ -60,7 +61,13 @@ export const connectorWriter = (choice: SelectedModel, binding: AgentRunner.Boun
     );
     // Neither a transport error nor a connector's raw reason is safe to put in a task, transcript or log.
     const reply = yield* Effect.fromOption(decode(raw), invalid);
-    if (reply.status === "refused") return yield* Effect.fail(new WriterError({ reason: "The model connector refused this run" }));
+    if (reply.status === "refused") {
+      const failure = Option.getOrElse(
+        writerBillingFailure("inference", reply.reason),
+        () => new WriterError({ reason: "The model connector refused this run" }),
+      );
+      return yield* Effect.fail(failure);
+    }
     if (reply.status === "unavailable") {
       return yield* Effect.fail(new OutsideServiceUnavailable({ service: "inference", reason: "The selected writer is unavailable", retryAt: reply.retryAt }));
     }

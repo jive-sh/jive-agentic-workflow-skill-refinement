@@ -1,9 +1,11 @@
-import { AgentRunner as Agents, OutsideServiceUnavailable } from "@jive-sh/workflow-platform";
+import { AgentRunner as Agents, OutsideServiceUnavailable, Resources } from "@jive-sh/workflow-platform";
 import { Array, Effect, Option, Record, Schema, String as Str } from "effect";
 import { RefinementMachine, findOutsideFailure, type IRefinementMachine } from "./env";
 import { CasesError, EvalCase, replayable } from "./evals/cases";
+import { jevOn } from "./jev/impl";
 import { AgentRunner, FileStore } from "./platform";
 import { modelGroups, needsClassifier, refinementSteps, steps, type RefinementHost, type StepKey, type WriterSelection } from "./refinement";
+import { resources } from "./refinement/models";
 import type { InstallCheckpoint } from "./refinement/change";
 import { fileJson } from "./json";
 import { SkillFiles, type SkillFilesFailure } from "./skills/skill-text";
@@ -45,17 +47,7 @@ export const writersForClaim = (
     if (!choice.connector.trim() || !group.choices.some((c) => c.resource === choice.resource && c.model === choice.model)) {
       return yield* Effect.fail(unavailable("The selected model is outside the step's group"));
     }
-    const classifier = modelGroups.checking.choices[0];
-    const maybeJevConnector = Option.flatMap(maybeBindings, (bindings) => bindings.maybeJevConnector);
-    const isClassifierNamed = Option.exists(maybeJevConnector, (connector) => connector.trim() !== "");
-    if (needsClassifier(key) && (!isClassifierNamed || machine.jevModel !== classifier.model)) {
-      return yield* Effect.fail(unavailable("The declared classifier is not bound on this worker"));
-    }
-    if (group.kind === "decision") {
-      if (Option.isSome(maybeConnectorBinding) || !Option.contains(maybeJevConnector, choice.connector))
-        return yield* Effect.fail(unavailable("The classifier connector changed"));
-      return machine.maybeWriters;
-    }
+    if (group.kind === "decision") return machine.maybeWriters;
     if (Option.isSome(maybeConnectorBinding)) {
       const binding = maybeConnectorBinding.value;
       if (
@@ -109,6 +101,31 @@ export const managedHost = (input: {
     if (Option.isSome(maybeChoice) && Option.isNone(maybeBinding)) return yield* Effect.fail(unavailable("The claim has no matching resource binding"));
     const maybeConnectorBinding = Option.filter(maybeBinding, (binding) => binding.connection !== "worker");
     const maybeWriters = yield* writersForClaim({ machine, key, maybeChoice }, maybeConnectorBinding);
+    const classifier = modelGroups.checking.choices[0];
+    const maybeJev = yield* Effect.gen(function* () {
+      if (!needsClassifier(key) || Option.isNone(maybeChoice)) return Option.none();
+      const declared = resources[classifier.resource];
+      const maybeClassifier = Record.get(task.resources, classifier.resource);
+      const isBound = Option.exists(
+        maybeClassifier,
+        ({ provider, type, connection, instance }) =>
+          provider === declared.provider &&
+          type === declared.type &&
+          connection.trim() !== "" &&
+          connection !== "worker" &&
+          instance === classifier.model,
+      );
+      if (!isBound) {
+        return yield* Effect.fail(
+          new OutsideServiceUnavailable({
+            service: classifier.resource,
+            reason: "The run has no matching classifier connector grant",
+            retryAt: Option.none(),
+          }),
+        );
+      }
+      return Option.some(jevOn(yield* Resources.Resources));
+    });
     const store = yield* FileStore;
     const maybeRunner = yield* Effect.serviceOption(AgentRunner);
     const spend = new JevSpend();
@@ -206,7 +223,7 @@ export const managedHost = (input: {
       maybeCheckpoint,
       maybeWriters,
       folders: { local: "", skills: "" },
-      models: { jev: machine.jevModel },
+      models: { jev: Option.isSome(maybeJev) ? classifier.model : machine.jevModel },
       opusJudgeGrades: machine.baselines.replies,
       opusActionJudgeGrades: machine.baselines.actions,
       intake: { text: () => text("item.md"), recordInstalled: (_, record) => host.writeJson("installed.json", record) },
@@ -219,5 +236,5 @@ export const managedHost = (input: {
         },
       },
     });
-    return { runtime, machine, files, text, writes, writer, spend };
+    return { runtime, machine, files, text, writes, writer, spend, maybeJev };
   });

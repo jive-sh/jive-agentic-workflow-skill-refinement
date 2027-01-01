@@ -1,10 +1,12 @@
-import { AgentRunner as Agents, OutsideServiceUnavailable, type SelectedModel } from "@jive-sh/workflow-platform";
+import { AgentRunner as Agents, OutsideServiceUnavailable, Resources, type SelectedModel } from "@jive-sh/workflow-platform";
 import { Cause, Data, Effect, Exit, Layer, Option, Record, Schema } from "effect";
+import { FetchHttpClient } from "effect/http";
 import fs from "node:fs";
 import path from "node:path";
 import { type IRefinementMachine, RefinementMachine } from "../env";
 import { answersEvery, type IJev, Jev, JevError, type JevQuestion } from "../jev/interface";
 import { AgentRunner } from "../platform";
+import { modelGroups } from "../refinement/models";
 import { folderCache, type managedWorkerServices } from "../managed-worker";
 import type { MachineWriter } from "../writer/interface";
 import { fakeGitHost, type FakeGitHost } from "./fake-git-host";
@@ -100,6 +102,49 @@ export const fakeJev = (calls: string[] = []): IJev => ({
     return yield* answered(questions, Object.fromEntries(answers));
   },
 });
+
+const ClassificationInput = Schema.Struct({
+  state: Schema.Unknown,
+  questions: Schema.Record(
+    Schema.String,
+    Schema.Union([
+      Schema.Struct({
+        type: Schema.Literal("yesNo"),
+        instructions: Schema.Union([Schema.String, Schema.Record(Schema.String, Schema.String)]),
+      }),
+      Schema.Struct({
+        type: Schema.Literal("choice"),
+        instructions: Schema.String,
+        criteria: Schema.Record(Schema.String, Schema.String),
+      }),
+    ]),
+  ),
+});
+
+/** The fake classifier answers on the same resource and with the same reply shape as the connector. */
+export const classifierCall = (jev: IJev, other: Resources.IResources): Resources.IResources["call"] =>
+  function* (input) {
+    if (input.resource !== modelGroups.checking.choices[0].resource) return yield* other.call(input);
+    const failed = (cause: unknown) => new Resources.ResourceCallFailed({ resource: input.resource, call: `${input.module}.${input.function}`, cause });
+    if (input.module !== "classifiers" || input.function !== "classify") {
+      return yield* Effect.fail(failed("unexpected classifier operation"));
+    }
+    const { state, questions } = yield* Effect.mapError(
+      Schema.decodeUnknownEffect(ClassificationInput, { onExcessProperty: "error" })(input.args),
+      failed,
+    );
+    const asked = Record.map(questions, (question): JevQuestion => (question.type === "yesNo" ? { ...question, type: "noul" } : question));
+    const reply = yield* Effect.mapError(Effect.gen(() => jev.ask({ state, questions: asked })), failed);
+    const answers = Record.map(reply.answers, (answer, key) => {
+      const question = Option.getOrThrow(Record.get(asked, key));
+      if (typeof answer === "number" || question.type === "noul") return answer;
+      return {
+        ...answer,
+        probabilities: Record.map(question.criteria, (_instructions, label) => Option.getOrElse(Record.get(answer.probabilities, label), () => 0)),
+      };
+    });
+    return { ...reply, status: "classified", answers };
+  };
 
 /** A Jev whose yes-or-no answers are what `change` makes of `jev`'s, given the question's key and the state asked about, as JSON. */
 export const answering = (jev: IJev, change: (asked: { readonly key: string; readonly state: string; readonly answer: number }) => number): IJev => ({
@@ -201,7 +246,6 @@ export const BARE_WRITER: MachineWriter = {
 /** A managed worker's services on that machine and writer, with no sign-in. */
 export const BARE_SERVICES: Parameters<typeof managedWorkerServices>[0] = {
   machine: BARE_MACHINE,
-  jev: { maybeConnector: Option.none(), apiKey: () => "", model: "jev-latest" },
   writer: BARE_WRITER,
   writeTranscript: async ({ name }) => ({ name, ref: `ref-${name}` }),
 };
@@ -267,6 +311,7 @@ export const runItem = async (input: RunInput) => {
       actions: [{ case: "case-01", pass: false }],
     },
   });
+  const host = Option.getOrElse(input.maybeHost, () => fakeGitHost(skillsRoot));
   const services = Layer.mergeAll(
     Layer.succeed(RefinementMachine, machine),
     Layer.succeed(Jev, input.jev),
@@ -274,7 +319,8 @@ export const runItem = async (input: RunInput) => {
       AgentRunner,
       Option.getOrElse(input.maybeAgentRunner, () => fakeRunner(input.write)),
     ),
-    Option.getOrElse(input.maybeHost, () => fakeGitHost(skillsRoot)).layer,
+    Layer.succeed(FetchHttpClient.Fetch, host.fetch),
+    Layer.succeed(Resources.Resources, { call: classifierCall(input.jev, host.resources) }),
   );
   let task: StoredTask = { fields: JSON.stringify(input.fields), files: input.files, notes: [] };
   const trace: string[] = [];

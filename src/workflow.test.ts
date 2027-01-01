@@ -436,7 +436,6 @@ const fallbackWorker = async () => {
   const writers = { run: <A, E, R>(use: (one: typeof backend) => Effect.Effect<A, E, R>) => use(backend) };
   const services = managedWorkerServices({
     ...BARE_SERVICES,
-    jev: { ...BARE_SERVICES.jev, maybeConnector: Option.some(CHECKING.connector) },
     writer: {
       ...BARE_WRITER,
       selectionFor: (offered) => {
@@ -539,7 +538,7 @@ test.each([
     write: (call) => (isDraft(call) && round === 0 ? helpsNothing : fakeWrite(calls)(call)),
     machine: (machine) => ({
       ...machine,
-      maybeBindings: Option.some({ selectionFor: () => Option.some(writers), maybeJevConnector: Option.some(CHECKING.connector) }),
+      maybeBindings: Option.some({ selectionFor: () => Option.some(writers) }),
     }),
     modelChoice: (step) => {
       if (["classify", "choose", "retire", "install"].includes(step)) return Option.some(CHECKING);
@@ -659,7 +658,7 @@ test.each([
     jev: fakeJev(calls),
     machine: (machine) => ({
       ...machine,
-      maybeBindings: Option.some({ selectionFor: () => Option.none(), maybeJevConnector: Option.some(CHECKING.connector) }),
+      maybeBindings: Option.some({ selectionFor: () => Option.none() }),
     }),
     modelChoice: () => maybeChoice,
   });
