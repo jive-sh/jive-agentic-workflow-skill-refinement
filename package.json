@@ -21,7 +21,7 @@
   "jive": {
     "library": {
       "daemons": [],
-      "copy": ["README.md"]
+      "copy": ["README.md", "managed-worker.ts"]
     }
   },
   "peerDependencies": {
@@ -34,6 +34,7 @@
     "convex": "^1.51.0",
     "convex-test": "0.0.76",
     "effect": "4.1.7",
+    "esbuild": "0.27.0",
     "jive-abstract-agentic-workflow": "0.14.0",
     "jive-resource-provider-agentic": "0.1.0",
     "typescript": "^5.9.3"

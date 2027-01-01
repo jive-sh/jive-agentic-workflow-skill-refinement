@@ -1,8 +1,6 @@
 import { ConvexHttpClient } from "convex/browser";
 import { makeFunctionReference } from "convex/server";
 import { AgentRunner as Agents, computeResourcesOf, FileStore as Files, Resources, Tasks, type WorkflowGraph } from "@jive-sh/workflow-platform";
-// The worker loop's own modules, not its index, whose file store needs `node:crypto`: this module is bundled into Convex
-// with the workflows, from the package's root.
 import { ConvexWorkflowPlatformClient, WORKER_FUNCTION_DEFAULTS, WorkflowPlatformClient } from "@jive-sh/workflow-platform/worker/platform-client.js";
 import { WORKER_DEFAULTS, workOnce, type WorkerOptions } from "@jive-sh/workflow-platform/worker/worker.js";
 import { Effect, Equal, Layer, Option, pipe } from "effect";

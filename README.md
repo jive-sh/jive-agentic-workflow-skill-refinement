@@ -43,6 +43,10 @@ Import `skillRefinement` from `jive-agentic-workflow-skill-refinement/workflows`
 one shared failure edge. The managed scheduler handles the timer separately. An organization can import just the
 workflow names from `jive-agentic-workflow-skill-refinement/workflow-names` during component registration.
 
+In the daemon, import `runManagedTurn` from [`jive-agentic-workflow-skill-refinement/managed-worker.ts`](managed-worker.ts).
+This entry point also exports `managedWorkerTurn` and `managedWorkerServices`. The package root exports
+`refinement` for SQLite and `retraction` for the organization without bringing the worker loop into Convex.
+
 ## Model selection
 
 The [model groups](src/refinement/models.ts) declare logical resources and exact models in priority order.
