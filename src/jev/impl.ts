@@ -30,8 +30,10 @@ export const jevOn = (resources: Resources.IResources): IJev => ({
           return new OutsideServiceUnavailable({ service: "jev", reason: error.reason, retryAt: Option.none() });
         }
         if (error._tag === "ClassificationFailed") return new JevError({ reason: error.reason });
-        // The platform's resource failure can also mean the caller was refused.
-        return new JevError({ reason: "The run's classifier call failed" });
+        // The worker's or the organization's refusal, which is refused again on every try.
+        if (error._tag === "ResourceCallRefused") return new JevError({ reason: error.message });
+        // A call that got no answer is an outage, whose transport error stays out of the reason.
+        return new OutsideServiceUnavailable({ service: "jev", reason: "The run's classifier call got no answer", retryAt: Option.none() });
       }),
     );
     const { model, inputTokens, outputTokens } = reply;

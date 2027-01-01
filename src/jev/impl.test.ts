@@ -84,14 +84,23 @@ test("a typed provider outage is a wait without consuming a try", async () => {
   expect(failure).toMatchObject({ service: "jev", reason, retryAt: Option.none() });
 });
 
-test.each([
-  { name: "a denied call", cause: "this resource has no remote connector grant" },
-  { name: "an untyped refusal", cause: "TypeSafe refused classification (HTTP 402)" },
-])("$name keeps the resource failure's disposition", async ({ cause }) => {
+test("a call the organization refuses fails the run with the refusal's words, as no outage", async () => {
+  const refusal = { tag: "OutsideStepAccess", message: "this resource has no remote connector grant" };
   const result = await ask(function* ({ resource }) {
-    return yield* Effect.fail(new Resources.ResourceCallFailed({ resource, call: "classifiers.classify", cause }));
+    return yield* Effect.fail(new Resources.ResourceCallRefused({ resource, call: "classifiers.classify", refusal }));
   });
   const failure = Option.getOrThrow(Result.getFailure(result));
   expect(failure).toBeInstanceOf(JevError);
-  expect(failure).toMatchObject({ reason: "The run's classifier call failed" });
+  expect(failure).toMatchObject({
+    reason: "the call classifiers.classify on resource jev was refused (OutsideStepAccess): this resource has no remote connector grant",
+  });
+});
+
+test("a call that got no answer is a wait without consuming a try, and its reason keeps no transport error", async () => {
+  const result = await ask(function* ({ resource }) {
+    return yield* Effect.fail(new Resources.ResourceCallFailed({ resource, call: "classifiers.classify", cause: "TypeSafe answered HTTP 502" }));
+  });
+  const failure = Option.getOrThrow(Result.getFailure(result));
+  expect(failure).toBeInstanceOf(OutsideServiceUnavailable);
+  expect(failure).toMatchObject({ service: "jev", reason: "The run's classifier call got no answer", retryAt: Option.none() });
 });

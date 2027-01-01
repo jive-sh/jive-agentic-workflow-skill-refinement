@@ -64,8 +64,8 @@ export class JevError extends Data.TaggedError("JevError")<{ readonly reason: st
 export interface IJev {
   /**
    * Asks every question about one `state` in one request; Jev evaluates them in parallel. Fails with
-   * `OutsideServiceUnavailable` when the provider reports that the classifier is unavailable, which the workflow
-   * platform counts as no try. Other failures produce `JevError`.
+   * `OutsideServiceUnavailable` when the provider reports that the classifier is unavailable, or when the call got no
+   * answer, which the workflow platform counts as no try. Other failures produce `JevError`.
    */
   readonly ask: <Q extends Questions>(input: {
     readonly state: unknown;

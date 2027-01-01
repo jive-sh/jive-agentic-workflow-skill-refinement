@@ -71,6 +71,8 @@ const turn = async (input: { readonly tasks: ReadonlyArray<FoundTask> }) => {
           lastFingerprint: Option.none(),
           maybeModelChoice: Option.none(),
           resources: {},
+          maybeAffinityBranch: Option.none(),
+          maybeGitCheckout: Option.none(),
         }),
       ),
       services,

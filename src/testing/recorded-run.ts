@@ -82,6 +82,8 @@ export const runStoredStep = (input: {
             ...Object.fromEntries(Option.toArray(maybeBinding)),
             ...(Option.isSome(maybeBinding) && runnable.access.resources.includes(classifier.resource) ? { [classifier.resource]: classifierBinding } : {}),
           },
+          maybeAffinityBranch: Option.none(),
+          maybeGitCheckout: Option.none(),
         }),
       ),
       Layer.merge(input.services, platformOf(task.files)),

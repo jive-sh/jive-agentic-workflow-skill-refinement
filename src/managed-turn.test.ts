@@ -254,14 +254,14 @@ test.each(["draft", "ab"])("a connector-backed %s uses the run's selected model 
   });
 });
 
-test("a lost generation response cannot trigger a second call or disclose the transport error", async () => {
+test("a lost generation response is an outage that triggers no second call in the run and discloses no transport error", async () => {
   const { deployment, calls, transcripts, turned } = await onConnector("draft", async () => {
     throw new Error("The caller lost the connection at https://private.example.test/?secret=fixture");
   });
   expect(calls).toHaveLength(1);
   expect(transcripts).toEqual([]);
   const failed = deployment.sentTo("workers:fail");
-  expect(failed).not.toHaveProperty("outside");
+  expect(failed).toMatchObject({ outside: { service: "inference", reason: "The model connector call got no answer" } });
   expect(JSON.stringify({ turned, failed })).not.toMatch(/private\.example|secret=fixture/);
   expect(deployment.allSentTo("workers:complete")).toEqual([]);
 });

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { OutsideServiceUnavailable, Resources } from "@jive-sh/workflow-platform";
+import { MAX_FIELDS_BYTES, OutsideServiceUnavailable, Resources } from "@jive-sh/workflow-platform";
 import { Effect, Option, Result, pipe } from "effect";
 import { modelGroups } from "../refinement/models";
 import { guarded } from "../steps-shared";
@@ -51,7 +51,28 @@ test("the guarded connector writer keeps the reset from a temporary failure", as
   expect(failure).toMatchObject({ service: "inference", reason: "The selected writer is unavailable", retryAt: Option.some(retryAt) });
 });
 
-test("the guarded connector writer treats an opaque transport failure as an ordinary failure", async () => {
+test("a model request over the organization's cap is sent, and fails the run with the organization's refusal, as no outage", async () => {
+  const sent: Array<Parameters<Resources.IResources["call"]>[0]> = [];
+  const result = await pipe(
+    Effect.gen(() => guarded(() => writer.write({ system: "instructions", prompt: "p".repeat(MAX_FIELDS_BYTES) }))),
+    Effect.provideService(Resources.Resources, {
+      *call(input) {
+        sent.push(input);
+        // As `workers:resourceCall` refuses a call whose arguments are over the cap (`refuseOver`).
+        const refusal = { tag: "WorkerRequestTooLarge", message: "the call's arguments is too large" };
+        return yield* Effect.fail(new Resources.ResourceCallRefused({ resource: input.resource, call: `${input.module}.${input.function}`, refusal }));
+      },
+    }),
+    Effect.result,
+    Effect.runPromise,
+  );
+  expect(result).toEqual(
+    Result.fail(`the call inference.generate on resource ${choice.resource} was refused (WorkerRequestTooLarge): the call's arguments is too large`),
+  );
+  expect(sent.map(({ args }) => new TextEncoder().encode(JSON.stringify(args)).byteLength > MAX_FIELDS_BYTES)).toEqual([true]);
+});
+
+test("the guarded connector writer waits on a call that got no answer, with a reason that keeps no transport error", async () => {
   const result = await write({
     *call() {
       return yield* Effect.fail(
@@ -59,5 +80,8 @@ test("the guarded connector writer treats an opaque transport failure as an ordi
       );
     },
   });
-  expect(result).toEqual(Result.fail("The model connector call failed"));
+  const failure = Option.getOrThrow(Result.getFailure(result));
+  expect(failure).toBeInstanceOf(OutsideServiceUnavailable);
+  expect(failure).toMatchObject({ service: "inference", reason: "The model connector call got no answer", retryAt: Option.none() });
+  expect(JSON.stringify(failure)).not.toContain("private diagnostic");
 });

@@ -1,4 +1,4 @@
-import { type AgentRunner, MAX_FIELDS_BYTES, OutsideServiceUnavailable, Resources, type SelectedModel } from "@jive-sh/workflow-platform";
+import { type AgentRunner, OutsideServiceUnavailable, Resources, type SelectedModel } from "@jive-sh/workflow-platform";
 import { Effect, Option, Schema } from "effect";
 import { shaOf } from "../skills/skill-text";
 import { writerBillingFailure } from "./failure";
@@ -51,13 +51,15 @@ export const connectorWriter = (choice: SelectedModel, binding: AgentRunner.Boun
       () => new WriterError({ reason: "The run has no connector grant" }),
     );
     const args = { system, prompt };
-    // Measure the arguments as RunResources forwards them. An oversized request cannot succeed on a later try.
-    if (new TextEncoder().encode(JSON.stringify({ ...args, model: choice.model })).byteLength > MAX_FIELDS_BYTES) {
-      return yield* Effect.fail(new WriterError({ reason: "The model request exceeds the worker's resource call limit" }));
-    }
+    // A refusal is the worker's or the organization's words about the request (its size over the cap among them), never
+    // the connector's, and it is refused again on every try. A call that got no answer is an outage, whose transport error
+    // stays out of the reason.
     const raw = yield* Effect.mapError(
       Effect.gen(() => resources.call({ resource: choice.resource, module: "inference", function: "generate", args })),
-      () => new WriterError({ reason: "The model connector call failed" }),
+      (e) =>
+        e._tag === "ResourceCallRefused"
+          ? new WriterError({ reason: e.message })
+          : new OutsideServiceUnavailable({ service: "inference", reason: "The model connector call got no answer", retryAt: Option.none() }),
     );
     // Neither a transport error nor a connector's raw reason is safe to put in a task, transcript or log.
     const reply = yield* Effect.fromOption(decode(raw), invalid);

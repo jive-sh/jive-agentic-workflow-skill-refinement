@@ -2,10 +2,10 @@
  * A git host in memory, for tests, holding one repository whose default branch's head is the skills folder `skillsRoot`:
  * the provider's `repositories` functions a step calls through `Resources`, with their real rules (a commit only on the
  * head it names, a deletion of a path the head lacks refused, the GitHub connector's limits on a commit and the
- * organization's cap on a call's arguments), and the archive its `archiveLink` addresses, as a gzipped tarball. A file the
- * test writes in the folder is another machine's commit; a commit is written to the folder.
+ * organization's refusal of a call whose arguments are over its cap), and the archive its `archiveLink` addresses, as a
+ * gzipped tarball. A file the test writes in the folder is another machine's commit; a commit is written to the folder.
  */
-import { Resources } from "@jive-sh/workflow-platform";
+import { MAX_FIELDS_BYTES, Resources } from "@jive-sh/workflow-platform";
 import { Effect, Layer, Option, Record, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import fs from "node:fs";
@@ -60,8 +60,10 @@ export const fakeGitHost = (skillsRoot: string) => {
   let pending = () => {};
   let everyCommit = () => {};
   let isAnswerLost = false;
-  /** What every call fails with, as the organization says it. */
-  let maybeCallFailure: Option.Option<string> = Option.none();
+  /** Why every call gets no answer, as when the organization's server can't be reached. */
+  let maybeNoAnswer: Option.Option<string> = Option.none();
+  /** What every call is refused with, by the refuser's tag and words. */
+  let maybeRefusal: Option.Option<{ readonly tag: string; readonly message: string }> = Option.none();
   let maybeDownloadFailure: Option.Option<"refused" | "unreachable"> = Option.none();
 
   /** A commit's id names its parent and its tree, as git's does: the same id is never a different tree. */
@@ -170,13 +172,9 @@ export const fakeGitHost = (skillsRoot: string) => {
     }
   };
 
-  /** The organization's `resourceCall` and the connector behind it: the cap on a call's arguments, then the call. */
-  const call = (input: Parameters<Resources.IResources["call"]>[0]): unknown => {
-    calls.push(input.function === "commitSource" ? `commitSource ${String(input.args["title"])}` : input.function);
-    if (Option.isSome(maybeCallFailure)) throw new Error(maybeCallFailure.value);
-    // As `workers:resourceCall` measures and refuses (`refuseOver`, `@jive-sh/workflow-platform` 5.6.0's worker access).
-    const bytes = new TextEncoder().encode(JSON.stringify(input.args)).byteLength;
-    if (bytes > 200_000) throw new Error("the call's arguments is too large");
+  /** The connector's answer to a call the organization took, or a throw for one that got no answer. */
+  const call = (input: Parameters<Resources.IResources["call"]>[0], bytes: number): unknown => {
+    if (Option.isSome(maybeNoAnswer)) throw new Error(maybeNoAnswer.value);
     if (input.function === "commitSource") argumentBytes.push(bytes);
     const answered = answer(input);
     if (input.function === "commitSource" && isAnswerLost) {
@@ -186,12 +184,24 @@ export const fakeGitHost = (skillsRoot: string) => {
     return answered;
   };
 
+  /**
+   * The organization's `resourceCall` and the connector behind it: a refusal, as the platform gives it
+   * (`ResourceCallRefused`), for a call refused for what it asks, then the call, which fails with `ResourceCallFailed`
+   * where it gets no answer.
+   */
   const resources: Resources.IResources = {
     *call(input) {
       // A host over a network answers after whatever else was waiting has run, so a run's calls in flight interleave.
       yield* Effect.yieldNow;
+      calls.push(input.function === "commitSource" ? `commitSource ${String(input.args["title"])}` : input.function);
+      const refused = (refusal: { readonly tag: string; readonly message: string }) =>
+        new Resources.ResourceCallRefused({ resource: input.resource, call: `${input.module}.${input.function}`, refusal });
+      if (Option.isSome(maybeRefusal)) return yield* Effect.fail(refused(maybeRefusal.value));
+      // As `workers:resourceCall` measures and refuses (`refuseOver`, `@jive-sh/workflow-platform` 8.0.0's worker access).
+      const bytes = new TextEncoder().encode(JSON.stringify(input.args)).byteLength;
+      if (bytes > MAX_FIELDS_BYTES) return yield* Effect.fail(refused({ tag: "WorkerRequestTooLarge", message: "the call's arguments is too large" }));
       return yield* Effect.try({
-        try: () => call(input),
+        try: () => call(input, bytes),
         catch: (cause) => new Resources.ResourceCallFailed({ resource: input.resource, call: `${input.module}.${input.function}`, cause }),
       });
     },
@@ -238,13 +248,13 @@ export const fakeGitHost = (skillsRoot: string) => {
     loseNextCommitAnswer: () => {
       isAnswerLost = true;
     },
-    /** Every call fails, as when the organization's server can't be reached. */
+    /** Every call gets no answer, as when the organization's server can't be reached. */
     goDown: () => {
-      maybeCallFailure = Option.some("the organization's server is unreachable");
+      maybeNoAnswer = Option.some("the organization's server is unreachable");
     },
-    /** Every call fails with `reason`, as when the organization refuses it. */
-    refuseEveryCall: (reason: string) => {
-      maybeCallFailure = Option.some(reason);
+    /** Every call is refused with `refusal`, as when the organization or the worker refuses it for what it asks. */
+    refuseEveryCall: (refusal: { readonly tag: string; readonly message: string }) => {
+      maybeRefusal = Option.some(refusal);
     },
     /** Every download of a tree fails: the archive host refuses it, or can't be reached. */
     failDownloads: (failure: "refused" | "unreachable") => {
