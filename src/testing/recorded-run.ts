@@ -6,7 +6,7 @@ import type { RefinementMachine } from "../env";
 import { skillRefinement } from "../generated/skillRefinement";
 import type { Jev } from "../jev/interface";
 import { type AgentRunner, FileStore, Tasks } from "../platform";
-import { resources } from "../refinement";
+import { modelGroups, resources } from "../refinement";
 
 /** A task as the organization keeps it between two steps: its fields as JSON, and its files' text and its notes, oldest first. */
 export const StoredTask = Schema.Struct({
@@ -63,6 +63,12 @@ export const runStoredStep = (input: {
     const schema = skillRefinement.task.fields;
     const runnable = yield* Effect.fromOption(Record.get(skillRefinement.runnableSteps, step));
     const fields = yield* Schema.decodeUnknownEffect(schema)(yield* Schema.decodeUnknownEffect(StoredFields)(task.fields));
+    const classifier = modelGroups.checking.choices[0];
+    const maybeBinding = Option.map(input.maybeModelChoice, ({ resource, model }) => {
+      const [, { provider, type }] = Option.getOrThrow(Array.findFirst(Object.entries(resources), ([name]) => name === resource));
+      return [resource, { provider, type, connection: "worker", instance: model }] as const;
+    });
+    const classifierBinding = { ...resources[classifier.resource], connection: "classifier", instance: classifier.model };
     const outcome = yield* Effect.provide(
       Effect.gen(() =>
         runnable.run({
@@ -72,12 +78,12 @@ export const runStoredStep = (input: {
           notes: task.notes.map((note) => ({ at: 0, workflow: skillRefinement.name, note })),
           lastFingerprint: Option.none(),
           maybeModelChoice: input.maybeModelChoice,
-          resources: Object.fromEntries(
-            Option.toArray(input.maybeModelChoice).map(({ resource, model }) => {
-              const [, { provider, type }] = Option.getOrThrow(Array.findFirst(Object.entries(resources), ([name]) => name === resource));
-              return [resource, { provider, type, connection: "worker", instance: model }] as const;
-            }),
-          ),
+          resources: {
+            ...Object.fromEntries(Option.toArray(maybeBinding)),
+            ...(Option.isSome(maybeBinding) && runnable.access.resources.includes(classifier.resource) ? { [classifier.resource]: classifierBinding } : {}),
+          },
+          maybeAffinityBranch: Option.none(),
+          maybeGitCheckout: Option.none(),
         }),
       ),
       Layer.merge(input.services, platformOf(task.files)),

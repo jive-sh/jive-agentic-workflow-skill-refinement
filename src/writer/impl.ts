@@ -1,5 +1,6 @@
 import { type AgentRunner, OutsideServiceUnavailable, type SelectedModel } from "@jive-sh/workflow-platform";
-import { Context, Effect, type Option } from "effect";
+import { Context, Effect, Option } from "effect";
+import { writerBillingFailure } from "./failure";
 import { WriterError, type IMeasuredWriter, type MachineWriter } from "./interface";
 
 /**
@@ -19,7 +20,8 @@ export const writerOn = (machine: MachineWriter): IMeasuredWriter => ({
       const { service, reason, maybeRetryAt } = answer.unavailable;
       return yield* Effect.fail(new OutsideServiceUnavailable({ service, reason, retryAt: maybeRetryAt }));
     }
-    return yield* Effect.fail(new WriterError({ reason: answer.failed }));
+    const failure = Option.getOrElse(writerBillingFailure("writer", answer.failed), () => new WriterError({ reason: answer.failed }));
+    return yield* Effect.fail(failure);
   },
 });
 

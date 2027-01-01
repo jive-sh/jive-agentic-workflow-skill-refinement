@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
 import { deepStrictEqual } from "node:assert/strict";
+import { fileURLToPath } from "node:url";
 import { activityOfGraph, problemsOf, Resources } from "@jive-sh/workflow-platform";
 import { Array, Option, Record, Schema } from "effect";
+import { build } from "esbuild";
 import manifest from "../package.json";
-import { Jev } from "./jev/interface";
 import { AgentRunner } from "./platform";
 import { refinement, calibrate, classify, draft, choose, retire, ab, judge, install, requeueDue, refinementTask, retraction, skillRefinement } from "./index";
 import { parkedEnds } from "./requeue";
@@ -105,14 +106,51 @@ test("the direct managed transitions match the local activity graph, including r
   expect(edges).toContainEqual({ from: "Install", to: "end", when: "Skill changed" });
 });
 
+const base = new URL("../dist/base/", import.meta.url);
+const BuiltPackage = Schema.Struct({
+  version: Schema.String,
+  exports: Schema.Struct({
+    ".": Schema.Struct({ import: Schema.String }),
+    "./workflows": Schema.String,
+    "./managed-worker.ts": Schema.String,
+  }),
+});
+const readBuiltPackage = async () => Schema.decodeUnknownSync(BuiltPackage)(await Bun.file(new URL("package.json", base)).json());
+
+test("the Convex bundle of the published workflows and package root reaches no worker modules", async () => {
+  const packaged = await readBuiltPackage();
+  const { metafile } = await build({
+    absWorkingDir: fileURLToPath(base),
+    entryPoints: [packaged.exports["./workflows"], packaged.exports["."].import],
+    bundle: true,
+    platform: "browser",
+    format: "esm",
+    conditions: ["convex", "module"],
+    define: { "process.env.NODE_ENV": '"production"' },
+    splitting: true,
+    outdir: "out",
+    write: false,
+    metafile: true,
+  });
+  // Inputs include modules reached through re-exports even when tree shaking removes their code.
+  const inputs = Object.keys(metafile.inputs).map((path) => path.replaceAll("\\", "/"));
+  expect(inputs).toContain("src/index.ts");
+  expect(inputs).toContain("dist/index.js");
+  expect(inputs.filter((path) => path.includes("@jive-sh/workflow-platform/worker/") || /(^|\/)managed-worker\.[jt]s$/.test(path))).toEqual([]);
+});
+
+test("only the daemon entry point exports the managed worker", async () => {
+  const packaged = await readBuiltPackage();
+  const root: typeof import("./index") = await import(new URL(packaged.exports["."].import, base).href);
+  const worker: unknown = await import(new URL(packaged.exports["./managed-worker.ts"], base).href);
+  for (const name of ["managedWorkerServices", "managedWorkerTurn", "runManagedTurn"]) {
+    expect(worker).toHaveProperty(name, expect.any(Function));
+    expect(root).not.toHaveProperty(name);
+  }
+});
+
 test("the built package exposes the same model groups, routes and worker version at both entry points", async () => {
-  const base = new URL("../dist/base/", import.meta.url);
-  const packaged = Schema.decodeUnknownSync(
-    Schema.Struct({
-      version: Schema.String,
-      exports: Schema.Struct({ ".": Schema.Struct({ import: Schema.String }), "./workflows": Schema.String }),
-    }),
-  )(await Bun.file(new URL("package.json", base)).json());
+  const packaged = await readBuiltPackage();
   const { refinement: local }: typeof import("./index") = await import(new URL(packaged.exports["."].import, base).href);
   const { skillRefinement: managed }: typeof import("./generated/workflows") = await import(new URL(packaged.exports["./workflows"], base).href);
   // The library build stamps the staging folder locally. The compiler pins the worker to the release version.
@@ -146,7 +184,6 @@ test("the local steps and the compiled workflow share every model assignment, ou
     const access = Option.getOrThrow(Option.fromUndefinedOr(step.access));
     expect(Option.fromUndefinedOr(access.resources)).toEqual(Option.some(offered));
     expect(access.services).toContain(Resources.Resources.key);
-    expect(access.services.includes(Jev.key)).toBe(offered.includes("jev"));
     expect(access.services.includes(AgentRunner.key)).toBe(local.modelGroup === "drafting");
     for (const outcome of local.endStates) {
       const lines = graph.lines.filter(({ from }) => "step" in from && from.step === id && from.endState === outcome);

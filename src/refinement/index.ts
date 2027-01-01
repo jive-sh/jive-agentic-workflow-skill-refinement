@@ -35,8 +35,7 @@
  * only as a note for a next run, and an item whose inputs are unchanged gets none.
  *
  * The content rules (what a good change is) live in the `autonomous-skill-refinement` skill around this code; Draft
- * reads them from it each run. Jev classifies and judges; only Draft and A/B, which must write text, call a generative model,
- * except where TypeSafe cannot answer Jev's questions and a writer answers them instead (`jev/writer.ts`).
+ * reads them from it each run. Jev classifies and grades replies. The writer proposes changes, writes A/B replies and grades actions.
  */
 import type { WorkflowGraph } from "@jive-sh/workflow-platform";
 import { Array, Effect, Equal, Option, Record, Result, Schema } from "effect";
