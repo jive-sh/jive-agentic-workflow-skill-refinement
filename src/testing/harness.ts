@@ -103,22 +103,20 @@ export const fakeJev = (calls: string[] = []): IJev => ({
   },
 });
 
+const ClassifierQuestion = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("yesNo"),
+    instructions: Schema.Union([Schema.String, Schema.Record(Schema.String, Schema.String)]),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("choice"),
+    instructions: Schema.String,
+    criteria: Schema.Record(Schema.String, Schema.String),
+  }),
+]);
 const ClassificationInput = Schema.Struct({
   state: Schema.Unknown,
-  questions: Schema.Record(
-    Schema.String,
-    Schema.Union([
-      Schema.Struct({
-        type: Schema.Literal("yesNo"),
-        instructions: Schema.Union([Schema.String, Schema.Record(Schema.String, Schema.String)]),
-      }),
-      Schema.Struct({
-        type: Schema.Literal("choice"),
-        instructions: Schema.String,
-        criteria: Schema.Record(Schema.String, Schema.String),
-      }),
-    ]),
-  ),
+  questions: Schema.Record(Schema.String, ClassifierQuestion),
 });
 
 const criterion = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Tuple([Schema.String, Schema.String])));
@@ -154,7 +152,10 @@ export const classifierCall = (jev: IJev, other: Resources.IResources): Resource
       if (typeof answer === "number" || question.type === "noul") return answer;
       const identifiers = Option.getOrThrow(Option.fromUndefinedOr(ids.get(key)));
       const id = (label: string) => Option.getOrElse(Option.fromUndefinedOr(identifiers.get(label)), () => label);
-      const probabilities = Record.map(question.criteria, (_instructions, label) => Option.getOrElse(Record.get(answer.probabilities, label), () => 0));
+      const probabilities = Record.map(question.criteria, (_instructions, label) => {
+        const maybeProbability = Record.get(answer.probabilities, label);
+        return Option.getOrElse(maybeProbability, () => 0);
+      });
       return { ...answer, choice: id(answer.choice), probabilities: Record.mapKeys(probabilities, id) };
     });
     return { ...reply, status: "classified", answers };
