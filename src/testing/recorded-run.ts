@@ -64,7 +64,7 @@ export const runStoredStep = (input: {
     const runnable = yield* Effect.fromOption(Record.get(skillRefinement.runnableSteps, step));
     const fields = yield* Schema.decodeUnknownEffect(schema)(yield* Schema.decodeUnknownEffect(StoredFields)(task.fields));
     const classifier = modelGroups.checking.choices[0];
-    const binding = Option.map(input.maybeModelChoice, ({ resource, model }) => {
+    const maybeBinding = Option.map(input.maybeModelChoice, ({ resource, model }) => {
       const [, { provider, type }] = Option.getOrThrow(Array.findFirst(Object.entries(resources), ([name]) => name === resource));
       return [resource, { provider, type, connection: "worker", instance: model }] as const;
     });
@@ -79,8 +79,8 @@ export const runStoredStep = (input: {
           lastFingerprint: Option.none(),
           maybeModelChoice: input.maybeModelChoice,
           resources: {
-            ...Object.fromEntries(Option.toArray(binding)),
-            ...(Option.isSome(binding) && runnable.access.resources.includes(classifier.resource) ? { [classifier.resource]: classifierBinding } : {}),
+            ...Object.fromEntries(Option.toArray(maybeBinding)),
+            ...(Option.isSome(maybeBinding) && runnable.access.resources.includes(classifier.resource) ? { [classifier.resource]: classifierBinding } : {}),
           },
         }),
       ),

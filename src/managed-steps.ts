@@ -116,14 +116,13 @@ const claim = (key: StepKey, task: Task) =>
       rule = candidate.summary;
     }
     // Direct, unselected runs can supply Jev as a service. Selected steps use only the claim's resource grant.
-    const legacyJev = Option.isNone(task.maybeModelChoice) ? yield* Effect.serviceOption(Jev) : Option.none();
-    const jev = Option.getOrElse(Option.orElse(maybeJev, () => legacyJev), () => noClassifier);
-    const result = yield* Effect.result(
-      pipe(
-        runtime.runFeedback({ run: task.fields.item, item: task.fields.item, steps: activities }),
-        Effect.provideService(Writer, writer),
-        Effect.provideService(Jev, jev),
-      ),
+    const maybeLegacyJev = Option.isNone(task.maybeModelChoice) ? yield* Effect.serviceOption(Jev) : Option.none();
+    const jev = Option.getOrElse(Option.orElse(maybeJev, () => maybeLegacyJev), () => noClassifier);
+    const result = yield* pipe(
+      runtime.runFeedback({ run: task.fields.item, item: task.fields.item, steps: activities }),
+      Effect.provideService(Writer, writer),
+      Effect.provideService(Jev, jev),
+      Effect.result,
     );
     let left: Left = { maybeNext: Option.none(), gone: false };
     if (Result.isFailure(result)) {

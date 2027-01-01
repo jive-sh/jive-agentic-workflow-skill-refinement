@@ -37,6 +37,30 @@ test("asks every question in one run-bound call and preserves typed answers and 
   ]);
 });
 
+test("section labels stay readable and distinct when Convex cannot carry them as field names", async () => {
+  const section = "skill § Feedback › 選択";
+  const criteria = { [section]: "First", "option:0": "Second", repeat: "Third" };
+  const jev = jevOn({
+    *call({ args }) {
+      expect(args).toEqual({
+        state: {},
+        questions: {
+          section: {
+            type: "choice",
+            instructions: "Which section?",
+            criteria: { "option:0": JSON.stringify([section, "First"]), "option:1": JSON.stringify(["option:0", "Second"]), repeat: "Third" },
+          },
+        },
+      });
+      const probabilities = { "option:0": 0.3, "option:1": 0.6, repeat: 0.1 };
+      return { ...REPLY, answers: { section: { choice: "option:1", confidence: 0.6, probabilities } } };
+    },
+  });
+  const questions = { section: { type: "choice", instructions: "Which section?", criteria } } as const;
+  const { answers } = await Effect.runPromise(Effect.gen(() => jev.ask({ state: {}, questions })));
+  expect(answers.section).toEqual({ choice: "option:0", confidence: 0.6, probabilities: { [section]: 0.3, "option:0": 0.6, repeat: 0.1 } });
+});
+
 test.each([
   { name: "a missing answer", answers: { same: 0.25 } },
   { name: "a label outside the question", answers: { ...ANSWERS, kind: { ...ANSWERS.kind, choice: "other" } } },

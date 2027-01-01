@@ -106,15 +106,10 @@ export const managedHost = (input: {
       if (!needsClassifier(key) || Option.isNone(maybeChoice)) return Option.none();
       const declared = resources[classifier.resource];
       const maybeClassifier = Record.get(task.resources, classifier.resource);
-      const isBound = Option.exists(
-        maybeClassifier,
-        ({ provider, type, connection, instance }) =>
-          provider === declared.provider &&
-          type === declared.type &&
-          connection.trim() !== "" &&
-          connection !== "worker" &&
-          instance === classifier.model,
-      );
+      const isBound = Option.exists(maybeClassifier, ({ provider, type, connection, instance }) => {
+        const remote = connection.trim() !== "" && connection !== "worker";
+        return remote && provider === declared.provider && type === declared.type && instance === classifier.model;
+      });
       if (!isBound) {
         return yield* Effect.fail(
           new OutsideServiceUnavailable({

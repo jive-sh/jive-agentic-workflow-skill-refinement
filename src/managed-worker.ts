@@ -121,23 +121,14 @@ const agentRunnerOn = (input: { readonly writer: MachineWriter; readonly writeTr
   return { ...runner(Option.none()), maybeForResource: Option.some((bound) => runner(Option.some(bound))) };
 };
 
-/** Accepted from existing package callers during the daemon's version handoff. The run selects its classifier. */
-interface JevConfig {
-  readonly maybeConnector: Option.Option<string>;
-  readonly apiKey?: () => string;
-  readonly model: string;
-}
-
-/**
- * The daemon supplies local subscriptions. The platform gives each claimed run its own access to the skills repository
- * and its declared connector resources.
- */
-export const managedWorkerServices = (input: {
+interface MachineServices {
   readonly machine: Omit<IRefinementMachine, "jevModel" | "maybeBindings" | "maybeWriters">;
-  readonly jev?: JevConfig;
   readonly writer: MachineWriter;
   readonly writeTranscript: RunFiles["write"];
-}) =>
+}
+
+/** Older daemons pass additional classifier settings. Only the run's grant selects the classifier. */
+export const managedWorkerServices = <Input extends MachineServices>(input: Input) =>
   Layer.mergeAll(
     Layer.succeed(RefinementMachine, {
       ...input.machine,
@@ -278,14 +269,13 @@ export const folderCache = (root: string): IMachineCache => ({
   },
 });
 
-export const runManagedTurn = async (
-  input: Parameters<typeof managedWorkerTurn>[0] & {
-    /** The machine's folder for the workflow's caches, never synced. */
-    readonly cacheRoot: string;
-    readonly jev?: JevConfig;
-    readonly writer: MachineWriter;
-  },
-) => {
+type DaemonTurn = Parameters<typeof managedWorkerTurn>[0] & {
+  /** The machine's folder for the workflow's caches, never synced. */
+  readonly cacheRoot: string;
+  readonly writer: MachineWriter;
+};
+
+export const runManagedTurn = async <Input extends DaemonTurn>(input: Input) => {
   let maybeFiles = Option.none<RunFiles>();
   return Effect.runPromise(
     managedWorkerTurn({

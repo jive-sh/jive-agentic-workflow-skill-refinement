@@ -10,7 +10,7 @@ import path from "node:path";
 import { type IMachineCache, RefinementMachine } from "./env";
 import { skillRefinement } from "./generated/skillRefinement";
 import { findItem, StepEnd, withoutAddressesOrCredentials } from "./managed-turn";
-import { managedWorkerServices, managedWorkerTurn } from "./managed-worker";
+import { managedWorkerServices, managedWorkerTurn, runManagedTurn } from "./managed-worker";
 import { AgentRunner } from "./platform";
 import { resources } from "./refinement";
 import { DEPLOYMENT, fakeDeployment, TOKEN } from "./testing/fake-deployment";
@@ -50,15 +50,15 @@ const turnAt = async (
   refused: Readonly<Record<string, string>> = {},
   maybeGenerate: Option.Option<(args: Readonly<Record<string, unknown>>) => Promise<unknown>> = Option.none(),
   classifierOptions: {
-    readonly maybeGrant?: Option.Option<typeof classifierGrant>;
-    readonly reply?: unknown;
-  } = {},
+    readonly maybeGrant: Option.Option<typeof classifierGrant>;
+    readonly maybeReply: Option.Option<unknown>;
+  } = { maybeGrant: Option.some(classifierGrant), maybeReply: Option.none() },
 ) => {
   turns += 1;
   const { machine, task } = await itemAt(step, `${step} turn ${turns}`);
   const kept: Record<string, string> = {};
   const choice = choiceFor(step);
-  const maybeClassifier = step === "ab" ? Option.none() : (classifierOptions.maybeGrant ?? Option.some(classifierGrant));
+  const maybeClassifier = step === "ab" ? Option.none() : classifierOptions.maybeGrant;
   const bound = {
     ...Object.fromEntries(Option.toArray(Option.map(maybeClassifier, (grant) => [classifier.resource, grant] as const))),
     ...(choice.resource === classifier.resource
@@ -91,7 +91,7 @@ const turnAt = async (
     maybeResourceCall: Option.some((args) => {
       const call = Schema.decodeUnknownSync(ResourceCall)(args);
       if (Option.isSome(maybeGenerate) && call.module === "inference") return maybeGenerate.value(call.args);
-      if (call.resource === classifier.resource && "reply" in classifierOptions) return Promise.resolve(classifierOptions.reply);
+      if (call.resource === classifier.resource && Option.isSome(classifierOptions.maybeReply)) return Promise.resolve(classifierOptions.maybeReply.value);
       return Effect.runPromise(Effect.gen(() => machine.call(call)));
     }),
     refused,
@@ -340,13 +340,38 @@ test("a step whose writer fails is reported with the reason the writer gave, and
   expect(turned).toEqual(tookStep({ step: "ab", end: StepEnd.Failed({ reason }), maybeInstalledTask: Option.none() }));
 });
 
+test("a daemon passing its old classifier settings cannot select a model or supply a key", async () => {
+  const unexpected = () => {
+    throw new Error("No machine key or file should be requested");
+  };
+  const jev = { model: "old-model", maybeConnector: Option.some("old-connector"), apiKey: unexpected };
+  const services = managedWorkerServices({ ...BARE_SERVICES, jev });
+  const machine = await Effect.runPromise(Effect.provide(Effect.service(RefinementMachine), services));
+  expect(machine.jevModel).toBe(classifier.model);
+  const deployment = fakeDeployment(Option.none());
+  const turn = await runManagedTurn({
+    deployment: new URL(DEPLOYMENT),
+    worker: "device",
+    token: async () => TOKEN,
+    *modelOffers() {
+      return [];
+    },
+    filesForRun: unexpected,
+    request: deployment.request,
+    cacheRoot: root,
+    writer: BARE_WRITER,
+    jev,
+  });
+  expect(turn.maybeStep).toEqual(Option.none());
+});
+
 test("Classify sends the claim's questions through the declared Jev resource without a machine key or model offer", async () => {
   const { turned, deployment } = await turnAt("classify");
   expect(turned).toEqual(tookStep({ step: "classify", end: StepEnd.Completed({ endState: "classified" }), maybeInstalledTask: Option.none() }));
   expect(deployment.sentTo("workers:take")).toMatchObject({ modelOffers: [] });
   expect(deployment.sentTo("workers:complete")).toMatchObject({
     endState: "classified",
-    fields: { classified: { kind: "repeat", jevModel: "jev-1.14.0" } },
+    fields: { classified: { section: "agentic-collaboration § 2. Replies", sectionConfidence: 0.9, kind: "repeat", jevModel: "jev-1.14.0" } },
   });
   const calls = callsTo(deployment, classifier.resource);
   expect(calls).toHaveLength(2);
@@ -385,7 +410,7 @@ test.each([
     Option.some(async () => {
       throw new Error("The writer must never be called");
     }),
-    { maybeGrant },
+    { maybeGrant, maybeReply: Option.none() },
   );
   expect(deployment.allSentTo("workers:resourceCall")).toEqual([]);
   expect(deployment.allSentTo("workers:complete")).toEqual([]);
@@ -408,7 +433,8 @@ test("the platform refuses a worker-local writer paired with an organization cla
 test("an unavailable classifier parks the claim as an outside-service failure", async () => {
   const reason = "TypeSafe classification is unavailable (HTTP 429)";
   const { deployment, kept } = await turnAt("classify", () => unboundRunner, {}, Option.none(), {
-    reply: { status: "unavailable", reason },
+    maybeGrant: Option.some(classifierGrant),
+    maybeReply: Option.some({ status: "unavailable", reason }),
   });
   expect(callsTo(deployment, classifier.resource)).toHaveLength(1);
   expect(deployment.allSentTo("workers:complete")).toEqual([]);

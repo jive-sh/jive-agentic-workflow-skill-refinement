@@ -121,6 +121,8 @@ const ClassificationInput = Schema.Struct({
   ),
 });
 
+const criterion = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Tuple([Schema.String, Schema.String])));
+
 /** The fake classifier answers on the same resource and with the same reply shape as the connector. */
 export const classifierCall = (jev: IJev, other: Resources.IResources): Resources.IResources["call"] =>
   function* (input) {
@@ -129,19 +131,29 @@ export const classifierCall = (jev: IJev, other: Resources.IResources): Resource
     if (input.module !== "classifiers" || input.function !== "classify") {
       return yield* Effect.fail(failed("unexpected classifier operation"));
     }
-    const { state, questions } = yield* Effect.mapError(
-      Schema.decodeUnknownEffect(ClassificationInput, { onExcessProperty: "error" })(input.args),
-      failed,
-    );
-    const asked = Record.map(questions, (question): JevQuestion => (question.type === "yesNo" ? { ...question, type: "noul" } : question));
+    const { state, questions } = yield* Effect.mapError(Schema.decodeUnknownEffect(ClassificationInput, { onExcessProperty: "error" })(input.args), failed);
+    // The stored runs hash the questions as the workflow asked them, before transport.
+    const ids = new Map<string, Map<string, string>>();
+    const asked = Record.map(questions, (question, key): JevQuestion => {
+      if (question.type === "yesNo") return { ...question, type: "noul" };
+      const identifiers = new Map<string, string>();
+      ids.set(key, identifiers);
+      const criteria = Record.mapEntries(question.criteria, (text, id) => {
+        if (!id.startsWith("option:")) return [id, text];
+        const [label, description] = criterion(text);
+        identifiers.set(label, id);
+        return [label, description];
+      });
+      return { ...question, criteria };
+    });
     const reply = yield* Effect.mapError(Effect.gen(() => jev.ask({ state, questions: asked })), failed);
     const answers = Record.map(reply.answers, (answer, key) => {
       const question = Option.getOrThrow(Record.get(asked, key));
       if (typeof answer === "number" || question.type === "noul") return answer;
-      return {
-        ...answer,
-        probabilities: Record.map(question.criteria, (_instructions, label) => Option.getOrElse(Record.get(answer.probabilities, label), () => 0)),
-      };
+      const identifiers = Option.getOrThrow(Option.fromUndefinedOr(ids.get(key)));
+      const id = (label: string) => Option.getOrElse(Option.fromUndefinedOr(identifiers.get(label)), () => label);
+      const probabilities = Record.map(question.criteria, (_instructions, label) => Option.getOrElse(Record.get(answer.probabilities, label), () => 0));
+      return { ...answer, choice: id(answer.choice), probabilities: Record.mapKeys(probabilities, id) };
     });
     return { ...reply, status: "classified", answers };
   };

@@ -1,5 +1,5 @@
 import { OutsideServiceUnavailable, Resources } from "@jive-sh/workflow-platform";
-import { Effect, Option, Record } from "effect";
+import { Effect, Option, pipe, Record } from "effect";
 import { classifierClient } from "jive-resource-provider-classifier/client/index.ts";
 import { modelGroups } from "../refinement/models";
 import { answersEvery, type IJev, JevError, unanswered } from "./interface";
@@ -9,27 +9,37 @@ const classifier = classifierClient({ resource: modelGroups.checking.choices[0].
 /** The workflow's typed questions and answers, over the classifier granted to this run. */
 export const jevOn = (resources: Resources.IResources): IJev => ({
   *ask({ state, questions }) {
-    const reply = yield* Effect.mapError(
-      Effect.provideService(
-        classifier.ask({
-          state,
-          questions: Record.map(questions, (question) =>
-            question.type === "noul" ? question : { ...question, criteria: Record.map(question.criteria, Option.some) },
-          ),
-        }),
-        Resources.Resources,
-        resources,
-      ),
-      (error) => {
+    // Convex checks every object key, including the labels in criteria and probabilities. Keep section headings
+    // in the text Jev reads and reserve the short keys for this call alone.
+    const labels = new Map<string, string>();
+    const sent = Record.map(questions, (question) => {
+      if (question.type === "noul") return question;
+      const criteria = Record.mapEntries(question.criteria, (description, label) => {
+        if (/^[A-Za-z0-9_-]{1,1024}$/.test(label)) return [label, Option.some(description)];
+        const id = `option:${labels.size}`;
+        labels.set(id, label);
+        return [id, Option.some(JSON.stringify([label, description]))];
+      });
+      return { ...question, criteria };
+    });
+    const reply = yield* pipe(
+      classifier.ask({ state, questions: sent }),
+      Effect.provideService(Resources.Resources, resources),
+      Effect.mapError((error) => {
         if (error._tag === "ClassifierUnavailable") {
           return new OutsideServiceUnavailable({ service: "jev", reason: error.reason, retryAt: Option.none() });
         }
         if (error._tag === "ClassificationFailed") return new JevError({ reason: error.reason });
         // The platform's resource failure can also mean the caller was refused.
         return new JevError({ reason: "The run's classifier call failed" });
-      },
+      }),
     );
-    const { answers, model, inputTokens, outputTokens } = reply;
+    const { model, inputTokens, outputTokens } = reply;
+    const original = (id: string) => Option.getOrElse(Option.fromUndefinedOr(labels.get(id)), () => id);
+    const answers = Record.map(reply.answers, (answer) => {
+      if (typeof answer === "number") return answer;
+      return { ...answer, choice: original(answer.choice), probabilities: Record.mapKeys(answer.probabilities, original) };
+    });
     if (!answersEvery(questions, answers)) {
       return yield* Effect.fail(new JevError({ reason: `no answer for question ${unanswered(questions, answers).join(", ")}` }));
     }
