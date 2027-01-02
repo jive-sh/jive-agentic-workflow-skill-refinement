@@ -9,8 +9,12 @@ The organization installs the compiled workflow in its own Convex deployment.
 
 New feedback and a request to retry an item start at Skill refinement › Calibrate judge, which checks the judges
 against past feedback. Every five minutes, Skill refinement › Retry eligible items sends parked items back through
-the request input when their inputs change. The timer uses an empty item and machine for its own turn and finishes
-at `checked`. Feedback tasks still require both fields. The agent budget starts at zero.
+the request input when their inputs change, at most 50 a turn. At each parked end it reads the item parked longest that
+recorded its inputs, and reads the end in full only when that item is out of date: a change to the skills, Draft, the
+judge or Jev's model puts it out of date first. The turn in the first five minutes after 0, 6, 12 and 18 UTC reads every end in
+full, for an item the first look can't see: one that ran on a skill changed and then changed back, or one that parked
+behind items that ran after a change it ran before. An end is read at most 200 items deep. The timer uses an empty item
+and machine for its own turn and finishes at `checked`. Feedback tasks still require both fields. The agent budget starts at zero.
 
 An item handed over by mistake is retracted with `skill-sync retract <item>`. The organization finds the item's task
 and withdraws it to the `retracted` end, through the platform's `tasks.withdraw` (`@jive-sh/workflow-platform` 5.4.0

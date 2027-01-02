@@ -1,7 +1,7 @@
-/** When a parked item is sent back: what it ran on changed. */
+/** When a parked item is sent back: what it ran on changed; and which turns read every parked end in full. */
 import { expect, test } from "bun:test";
 import { Option } from "effect";
-import { findRerunReason, inputsOf, sharedInputsOf } from "./requeue";
+import { findRerunReason, inputsOf, isFullLook, sharedInputsOf } from "./requeue";
 
 const CHANGED = "what it ran on changed: its text, a skill, Draft, the judge or Jev's model";
 
@@ -31,4 +31,19 @@ test("machines whose inference subscriptions differ give an item the same inputs
   // What every machine sees changing still sends it back: a skill installed, or Jev's model.
   expect(reasonOn({ machine: laptop, skillsSha: "skills after an install" })).toEqual(Option.some(CHANGED));
   expect(reasonOn({ machine: { ...laptop, jevModel: "jev-next" }, skillsSha: "skills" })).toEqual(Option.some(CHANGED));
+});
+
+test.each([
+  { name: "at 12:00 UTC", at: Date.UTC(2027, 0, 2, 12, 0), full: true },
+  { name: "just before 12:05", at: Date.UTC(2027, 0, 2, 12, 4, 59, 999), full: true },
+  { name: "at 12:05", at: Date.UTC(2027, 0, 2, 12, 5), full: false },
+  { name: "at the top of another hour", at: Date.UTC(2027, 0, 2, 13, 0), full: false },
+  { name: "just before 18:00", at: Date.UTC(2027, 0, 2, 17, 59, 59, 999), full: false },
+])("a turn $name takes a full look: $full", ({ at, full }) => {
+  expect(isFullLook(at)).toBe(full);
+});
+
+test.each([0, 1000, 150_000, 299_999])("turns 5 minutes apart for a day, the first %d ms past midnight, take 4 full looks", (offset) => {
+  const turns = globalThis.Array.from({ length: 288 }, (_, index) => Date.UTC(2027, 0, 2) + offset + index * 5 * 60 * 1000);
+  expect(turns.filter((turn) => isFullLook(turn))).toHaveLength(4);
 });
